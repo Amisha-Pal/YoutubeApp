@@ -193,7 +193,8 @@ def _process_media(video, video_path):
 def _delete_orphaned_outputs(video):
     try:
         delete_quality_files(video)
-        if video.thumbnail:
+        # A new upload may already have reclaimed the freed thumbnail name.
+        if video.thumbnail and not Video.objects.filter(thumbnail=video.thumbnail.name).exists():
             video.thumbnail.delete(save=False)
     except Exception:
         logger.exception("Failed to clean up files for deleted video %s", video.pk)
