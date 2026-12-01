@@ -40,6 +40,39 @@ axiosClient.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
+let refreshPromise = null;
+
+// Shared by HTTP retries and the notification WebSocket; concurrent callers reuse one request.
+export function refreshAccessToken() {
+  const refreshToken = localStorage.getItem("refreshToken");
+
+  if (!refreshToken) {
+    return Promise.reject(new Error("No refresh token"));
+  }
+
+  if (!refreshPromise) {
+    refreshPromise = axios
+      .post(
+        `${axiosClient.defaults.baseURL}accounts/token/refresh/`,
+        { refresh: refreshToken },
+        { headers: { Accept: "application/json" } }
+      )
+      .then((response) => {
+        localStorage.setItem("accessToken", response.data.access);
+        // JWT rotation enabled hai, isliye naya refresh token bhi save karo.
+        if (response.data.refresh) {
+          localStorage.setItem("refreshToken", response.data.refresh);
+        }
+        return response.data.access;
+      })
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+
+  return refreshPromise;
+}
+
 // Response Interceptor: Expired access token refresh
 axiosClient.interceptors.response.use(
   (response) => response,
@@ -67,25 +100,7 @@ axiosClient.interceptors.response.use(
     originalRequest._retry = true;
 
     try {
-      const response = await axios.post(
-        `${axiosClient.defaults.baseURL}accounts/token/refresh/`,
-        {
-          refresh: refreshToken,
-        },
-        {
-          headers: {
-            Accept: "application/json",
-          },
-        }
-      );
-
-      const newAccessToken = response.data.access;
-      const newRefreshToken = response.data.refresh;
-      localStorage.setItem("accessToken", newAccessToken);
-      // JWT rotation enabled hai, isliye naya refresh token bhi save karo.
-      if (newRefreshToken) {
-        localStorage.setItem("refreshToken", newRefreshToken);
-      }
+      const newAccessToken = await refreshAccessToken();
 
       originalRequest.headers.Authorization =
         `Bearer ${newAccessToken}`;

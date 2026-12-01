@@ -1,5 +1,6 @@
 from pathlib import Path
 from rest_framework import serializers
+from .storage_utils import media_reference_url
 from .models import (
     Video,
     VideoReaction,
@@ -18,7 +19,7 @@ class VideoSerializer(serializers.ModelSerializer):
     likes_count = serializers.SerializerMethodField()
     dislikes_count = serializers.SerializerMethodField()
     user_reaction = serializers.SerializerMethodField()
-    video_qualities = serializers.ReadOnlyField()
+    video_qualities = serializers.SerializerMethodField()
 
     video_file = serializers.FileField(
         required=True,
@@ -141,6 +142,16 @@ class VideoSerializer(serializers.ModelSerializer):
         if self.instance is not None and not isinstance(self.instance, (list, tuple)):
             fields["video_file"].read_only = True
         return fields
+
+    def get_video_qualities(self, obj):
+        request = self.context.get("request")
+        qualities = {}
+        for label, reference in (obj.video_qualities or {}).items():
+            url = media_reference_url(reference, obj.video_file.storage)
+            if url and request is not None and url.startswith("/"):
+                url = request.build_absolute_uri(url)
+            qualities[label] = url
+        return qualities
 
     def get_likes_count(self, obj):
         if hasattr(obj, "likes_total"):
