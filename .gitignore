@@ -48,3 +48,7 @@ backend/videos/*.mp4
 backend/videos/*.mov
 backend/videos/*.webm
 backend/videos/*.mkv
+
+# Local data backups (kept on disk, not in Git)
+backend/media_backup/
+backend/videos_backup.json

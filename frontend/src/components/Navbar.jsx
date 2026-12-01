@@ -18,7 +18,7 @@ import AuthModal from "./AuthModal";
 import { WS_BASE_URL } from "../api/config";
 import { isLoggedIn } from "../utils/auth";
 import NotificationPanel from "./NotificationPanel";
-import axiosClient from "../api/axiosClient";
+import axiosClient, { refreshAccessToken } from "../api/axiosClient";
 
 export default function Navbar({
   onMenuClick,
@@ -252,32 +252,62 @@ export default function Navbar({
 
   // Real-time WebSocket Notifications
   useEffect(() => {
-    const accessToken = localStorage.getItem("accessToken");
-
-    if (!accessToken) return;
+    if (!localStorage.getItem("accessToken")) return;
 
     let socket;
     let reconnectTimer;
     let isMounted = true;
+    let retryDelay = 1000;
 
-    function connectWebSocket() {
+    function tokenExpiresSoon(token) {
+      try {
+        const payload = JSON.parse(
+          atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))
+        );
+        return !payload.exp || payload.exp * 1000 - Date.now() < 30000;
+      } catch {
+        return true;
+      }
+    }
+
+    function scheduleReconnect() {
+      if (!isMounted) return;
+      reconnectTimer = window.setTimeout(connectWebSocket, retryDelay);
+      retryDelay = Math.min(retryDelay * 2, 30000);
+    }
+
+    async function connectWebSocket() {
       if (!isMounted) return;
 
-      const token = localStorage.getItem("accessToken");
+      let token = localStorage.getItem("accessToken");
 
       if (!token) return;
+
+      // The socket authenticates with the access token, so refresh it first
+      // instead of retrying forever with an expired one.
+      if (tokenExpiresSoon(token)) {
+        try {
+          token = await refreshAccessToken();
+        } catch {
+          if (!localStorage.getItem("refreshToken")) return;
+          scheduleReconnect();
+          return;
+        }
+      }
+
+      if (!isMounted) return;
 
       socket = new WebSocket(
         `${WS_BASE_URL}/ws/notifications/?token=${encodeURIComponent(token)}`
       );
 
       socket.onopen = () => {
+        retryDelay = 1000;
       };
 
       socket.onmessage = (event) => {
         try {
           const notification = JSON.parse(event.data);
-
 
           // Update Navbar badge
           if (!notification.is_read) {
@@ -291,25 +321,12 @@ export default function Navbar({
               detail: notification,
             })
           );
-
         } catch (error) {
           console.error("WebSocket message error:", error);
         }
       };
 
-      socket.onerror = (error) => {
-        console.error("Notification WebSocket Error:", error);
-      };
-
-      socket.onclose = () => {
-
-        if (isMounted) {
-          reconnectTimer = window.setTimeout(
-            connectWebSocket,
-            3000
-          );
-        }
-      };
+      socket.onclose = scheduleReconnect;
     }
 
     const initialConnectTimer = window.setTimeout(
@@ -322,6 +339,7 @@ export default function Navbar({
       window.clearTimeout(initialConnectTimer);
       window.clearTimeout(reconnectTimer);
       if (socket) {
+        socket.onclose = null;
         socket.close();
       }
     };

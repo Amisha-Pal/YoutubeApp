@@ -1,5 +1,6 @@
 from pathlib import Path
 from rest_framework import serializers
+from .storage_utils import media_reference_url
 from .models import (
     Video,
     VideoReaction,
@@ -143,6 +144,16 @@ class VideoSerializer(serializers.ModelSerializer):
             fields["video_file"].read_only = True
         return fields
 
+    def get_video_qualities(self, obj):
+        request = self.context.get("request")
+        qualities = {}
+        for label, reference in (obj.video_qualities or {}).items():
+            url = media_reference_url(reference, obj.video_file.storage)
+            if url and request is not None and url.startswith("/"):
+                url = request.build_absolute_uri(url)
+            qualities[label] = url
+        return qualities
+
     def get_likes_count(self, obj):
         if hasattr(obj, "likes_total"):
             return obj.likes_total
@@ -169,27 +180,6 @@ class VideoSerializer(serializers.ModelSerializer):
         ).first()
 
         return reaction.reaction if reaction else None
-
-    def get_video_qualities(self, obj):
-        qualities = obj.video_qualities or {}
-
-        if not qualities:
-            return {}
-
-        storage = default_storage
-        result = {}
-
-        for quality, object_key in qualities.items():
-            if not object_key:
-                continue
-
-            try:
-                # Generate a fresh signed URL for private Tigris objects.
-                result[quality] = storage.url(object_key)
-            except Exception:
-                result[quality] = None
-
-        return result
 
 class CommentSerializer(serializers.ModelSerializer):
 

@@ -6,6 +6,13 @@ from rest_framework import generics, permissions, status
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+from .storage_utils import (
+    delete_quality_files,
+    names_used_by_other_videos,
+    s3_key,
+    storage_local_path,
+    storage_name_from_reference,
+)
 from .notification_utils import (
     create_notification,
     send_notification_to_user,
@@ -84,30 +91,60 @@ def accessible_videos(user):
 
 
 def delete_video_files(video):
+    """Delete a video's original, renditions and thumbnail, skipping any file another video still uses."""
     try:
-        # Delete original video from configured storage.
+        keep = names_used_by_other_videos(video)
         if video.video_file:
-            video.video_file.delete(save=False)
-
-        # Delete all generated quality videos.
-        qualities = video.video_qualities or {}
-
-        storage = video.video_file.storage if video.video_file else None
-
-        if storage:
-            for object_key in qualities.values():
-                if object_key and storage.exists(object_key):
-                    storage.delete(object_key)
-
-        # Delete thumbnail from configured storage.
-        if video.thumbnail:
+            storage = video.video_file.storage
+            for reference in (video.video_qualities or {}).values():
+                name = storage_name_from_reference(reference)
+                if name and name not in keep and storage.exists(name):
+                    storage.delete(name)
+            delete_quality_files(video, keep)
+            if video.video_file.name not in keep:
+                video.video_file.delete(save=False)
+        if video.thumbnail and video.thumbnail.name not in keep:
             video.thumbnail.delete(save=False)
-
     except Exception:
-        logger.exception(
-            "Failed to delete files for video %s",
-            video.id,
+        logger.exception("Failed to delete files for video %s", video.id)
+
+
+class VideoDownloadView(APIView):
+    """Return a short-lived URL that downloads the original upload as an attachment."""
+
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request, video_id):
+        video = get_object_or_404(accessible_videos(request.user), pk=video_id)
+        if not video.video_file:
+            return Response({"detail": "Video file not available."}, status=status.HTTP_404_NOT_FOUND)
+
+        storage = video.video_file.storage
+        extension = os.path.splitext(video.video_file.name)[1] or ".mp4"
+        safe_title = "".join(
+            char for char in video.title if char.isalnum() or char in " -_"
+        ).strip() or "video"
+        filename = f"{safe_title}{extension}"
+
+        if storage_local_path(storage, video.video_file.name):
+            return Response({
+                "url": request.build_absolute_uri(video.video_file.url),
+                "filename": filename,
+                "direct": False,
+            })
+
+        # Always sign: S3 rejects unsigned response-header overrides, even on public buckets.
+        url = storage.bucket.meta.client.generate_presigned_url(
+            "get_object",
+            Params={
+                "Bucket": storage.bucket_name,
+                "Key": s3_key(storage, video.video_file.name),
+                "ResponseContentDisposition": f'attachment; filename="{filename}"',
+            },
+            ExpiresIn=storage.querystring_expire,
         )
+        return Response({"url": url, "filename": filename, "direct": True})
+
 
 class VideoListCreateView(generics.ListCreateAPIView):
     serializer_class = VideoSerializer
