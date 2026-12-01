@@ -76,6 +76,7 @@ export default function VideoPlayer({
   onToggleCinemaMode,
   onEnded,
   onPlay,
+  onRefreshSources,
 }) {
   const containerRef = useRef(null);
   const hideTimerRef = useRef(null);
@@ -83,6 +84,11 @@ export default function VideoPlayer({
   const lastVolumeRef = useRef(1);
   const revealOnlyTapRef = useRef(false);
   const pendingPlaybackRef = useRef(null);
+  // Signed storage URLs expire; on a load error fetch fresh URLs once and resume.
+  const freshSourcesRef = useRef(null);
+  const sourceRefreshPendingRef = useRef(false);
+  const sourceRefreshUsedRef = useRef(false);
+  const lastPositionRef = useRef(0);
 
   const [activeSrc, setActiveSrc] = useState(src);
   // Native autoplay applies to the first source only; quality switches
@@ -265,7 +271,8 @@ export default function VideoPlayer({
 
   const changeQuality = (quality) => {
     const videoElement = videoRef.current;
-    const nextSrc = quality === "Auto" ? src : qualities?.[quality];
+    const sources = freshSourcesRef.current || { src, qualities };
+    const nextSrc = quality === "Auto" ? sources.src : sources.qualities?.[quality];
 
     setSettingsPanel(null);
     if (!videoElement || !nextSrc) return;
@@ -281,6 +288,49 @@ export default function VideoPlayer({
     };
     setNativeAutoPlay(false);
     setActiveSrc(absoluteSrc);
+  };
+
+  const handleMediaError = async () => {
+    const videoElement = videoRef.current;
+
+    if (
+      !onRefreshSources ||
+      sourceRefreshUsedRef.current ||
+      sourceRefreshPendingRef.current
+    ) {
+      setLoading(false);
+      setError(true);
+      return;
+    }
+
+    sourceRefreshPendingRef.current = true;
+    sourceRefreshUsedRef.current = true;
+    const resumeState = {
+      currentTime: videoElement?.currentTime || lastPositionRef.current,
+      wasPlaying: playing,
+    };
+
+    try {
+      const fresh = await onRefreshSources();
+      const nextSrc =
+        (selectedQuality !== "Auto" && fresh?.qualities?.[selectedQuality]) ||
+        fresh?.src;
+
+      if (!nextSrc) throw new Error("No video source");
+
+      freshSourcesRef.current = {
+        src: fresh.src,
+        qualities: fresh.qualities || {},
+      };
+      pendingPlaybackRef.current = resumeState;
+      setNativeAutoPlay(false);
+      setActiveSrc(toAbsoluteMediaUrl(nextSrc));
+    } catch {
+      setLoading(false);
+      setError(true);
+    } finally {
+      sourceRefreshPendingRef.current = false;
+    }
   };
 
   const handleQualityOptionClick = (event) => {
@@ -552,7 +602,12 @@ export default function VideoPlayer({
           setPlaying(false);
           onEnded?.(event);
         }}
-        onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+        onTimeUpdate={(event) => {
+          setCurrentTime(event.currentTarget.currentTime);
+          if (event.currentTarget.currentTime > 0) {
+            lastPositionRef.current = event.currentTarget.currentTime;
+          }
+        }}
         onDurationChange={(event) => setDuration(event.currentTarget.duration || 0)}
         onProgress={handleProgress}
         onVolumeChange={(event) => {
@@ -570,12 +625,12 @@ export default function VideoPlayer({
           setError(false);
         }}
         onWaiting={() => setLoading(true)}
-        onCanPlay={() => setLoading(false)}
-        onPlaying={() => setLoading(false)}
-        onError={() => {
+        onCanPlay={() => {
           setLoading(false);
-          setError(true);
+          sourceRefreshUsedRef.current = false;
         }}
+        onPlaying={() => setLoading(false)}
+        onError={handleMediaError}
       >
         {subtitles.map((track) => (
           <track
