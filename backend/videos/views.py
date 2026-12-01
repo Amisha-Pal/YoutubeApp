@@ -6,7 +6,12 @@ from rest_framework import generics, permissions, status
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
-from .storage_utils import storage_local_path, storage_name_from_reference
+from .storage_utils import (
+    delete_quality_files,
+    s3_key,
+    storage_local_path,
+    storage_name_from_reference,
+)
 from .notification_utils import (
     create_notification,
     send_notification_to_user,
@@ -92,12 +97,7 @@ def delete_video_files(video):
                 name = storage_name_from_reference(reference)
                 if name and storage.exists(name):
                     storage.delete(name)
-            local_path = storage_local_path(storage, video.video_file.name)
-            if local_path:
-                shutil.rmtree(
-                    os.path.join(os.path.dirname(local_path), "qualities", str(video.id)),
-                    ignore_errors=True,
-                )
+            delete_quality_files(video)
             video.video_file.delete(save=False)
         if video.thumbnail:
             video.thumbnail.delete(save=False)
@@ -128,9 +128,15 @@ class VideoDownloadView(APIView):
                 "direct": False,
             })
 
-        url = storage.url(
-            video.video_file.name,
-            parameters={"ResponseContentDisposition": f'attachment; filename="{filename}"'},
+        # Always sign: S3 rejects unsigned response-header overrides, even on public buckets.
+        url = storage.bucket.meta.client.generate_presigned_url(
+            "get_object",
+            Params={
+                "Bucket": storage.bucket_name,
+                "Key": s3_key(storage, video.video_file.name),
+                "ResponseContentDisposition": f'attachment; filename="{filename}"',
+            },
+            ExpiresIn=storage.querystring_expire,
         )
         return Response({"url": url, "filename": filename, "direct": True})
 

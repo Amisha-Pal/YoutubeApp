@@ -15,7 +15,7 @@ from .models import (
     NotificationPreference,
 )
 from .notification_utils import send_notification_to_user
-from .storage_utils import local_media_file
+from .storage_utils import delete_quality_files, local_media_file
 
 logger = logging.getLogger(__name__)
 
@@ -159,7 +159,8 @@ def generate_video_qualities(video, video_path):
 
     # Stores storage names; serializers turn them into (signed) URLs per request.
     video.video_qualities = generated
-    video.save(update_fields=["video_qualities"])
+    if not Video.objects.filter(pk=video.pk).update(video_qualities=generated):
+        raise Video.DoesNotExist(f"Video {video.pk} was deleted during processing.")
 
     return generated
 
@@ -187,6 +188,15 @@ def _process_media(video, video_path):
     thumbnail_message = generate_video_thumbnail(video, video_path)
     quality_results = generate_video_qualities(video, video_path)
     return video.duration, thumbnail_message, quality_results
+
+
+def _delete_orphaned_outputs(video):
+    try:
+        delete_quality_files(video)
+        if video.thumbnail:
+            video.thumbnail.delete(save=False)
+    except Exception:
+        logger.exception("Failed to clean up files for deleted video %s", video.pk)
 
 
 @shared_task
@@ -219,6 +229,8 @@ def process_uploaded_video(video_id):
 
         # Publish only after successful processing.
         video.status = Video.Status.PUBLISHED
+        if not Video.objects.filter(pk=video.pk).exists():
+            raise Video.DoesNotExist(f"Video {video_id} was deleted during processing.")
         video.save(update_fields=["duration", "status"])
 
         # Owner may have changed visibility while processing ran.
@@ -277,10 +289,13 @@ def process_uploaded_video(video_id):
             f"{thumbnail_message}"
         )
 
-    except Video.DoesNotExist:
-        return f"Video {video_id} does not exist."
-
     except Exception as error:
+        if video is not None and not Video.objects.filter(pk=video.pk).exists():
+            _delete_orphaned_outputs(video)
+            return f"Video {video_id} was deleted during processing."
+        if isinstance(error, Video.DoesNotExist):
+            return f"Video {video_id} does not exist."
+
         logger.exception("Processing failed for video %s", video_id)
         if video is not None:
             video.status = Video.Status.FAILED
