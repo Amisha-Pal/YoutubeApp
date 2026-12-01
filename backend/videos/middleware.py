@@ -18,7 +18,8 @@ def get_user_from_token(token):
 
         User = get_user_model()
 
-        return User.objects.get(id=user_id)
+        user = User.objects.get(id=user_id)
+        return user if user.is_active else AnonymousUser()
 
     except (TokenError, get_user_model().DoesNotExist, ValueError):
         return AnonymousUser()

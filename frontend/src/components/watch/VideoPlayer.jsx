@@ -88,6 +88,7 @@ export default function VideoPlayer({
   const freshSourcesRef = useRef(null);
   const sourceRefreshPendingRef = useRef(false);
   const sourceRefreshUsedRef = useRef(false);
+  const lastPositionRef = useRef(0);
 
   const [activeSrc, setActiveSrc] = useState(src);
   // Native autoplay applies to the first source only; quality switches
@@ -305,7 +306,7 @@ export default function VideoPlayer({
     sourceRefreshPendingRef.current = true;
     sourceRefreshUsedRef.current = true;
     const resumeState = {
-      currentTime: videoElement?.currentTime || 0,
+      currentTime: videoElement?.currentTime || lastPositionRef.current,
       wasPlaying: playing,
     };
 
@@ -601,7 +602,12 @@ export default function VideoPlayer({
           setPlaying(false);
           onEnded?.(event);
         }}
-        onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+        onTimeUpdate={(event) => {
+          setCurrentTime(event.currentTarget.currentTime);
+          if (event.currentTarget.currentTime > 0) {
+            lastPositionRef.current = event.currentTarget.currentTime;
+          }
+        }}
         onDurationChange={(event) => setDuration(event.currentTarget.duration || 0)}
         onProgress={handleProgress}
         onVolumeChange={(event) => {
