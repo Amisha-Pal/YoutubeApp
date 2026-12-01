@@ -269,7 +269,7 @@ AWS_STORAGE_BUCKET_NAME = os.getenv(
     "AWS_STORAGE_BUCKET_NAME", "youtube-media" if TIGRIS_ENABLED else ""
 ).strip()
 USE_S3_STORAGE = env_bool(
-    "USE_S3_STORAGE", env_bool("TIGRIS_ENABLED", bool(AWS_STORAGE_BUCKET_NAME))
+    "USE_S3_STORAGE", TIGRIS_ENABLED or bool(AWS_STORAGE_BUCKET_NAME)
 )
 
 # Tests must never touch real media: use a throwaway local directory even if .env enables Tigris.
