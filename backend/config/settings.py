@@ -1,5 +1,7 @@
 
 import os
+import sys
+import tempfile
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -261,8 +263,21 @@ MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", BASE_DIR / "media"))
 SERVE_MEDIA = os.getenv("SERVE_MEDIA", "False").lower() == "true"
 
 # Tigris / S3-compatible object storage for uploads. Enabled when a bucket is configured.
-AWS_STORAGE_BUCKET_NAME = os.getenv("AWS_STORAGE_BUCKET_NAME", "").strip()
-USE_S3_STORAGE = env_bool("USE_S3_STORAGE", bool(AWS_STORAGE_BUCKET_NAME))
+# TIGRIS_ENABLED (the original local switch) is still honoured as an alias for USE_S3_STORAGE.
+TIGRIS_ENABLED = env_bool("TIGRIS_ENABLED", False)
+AWS_STORAGE_BUCKET_NAME = os.getenv(
+    "AWS_STORAGE_BUCKET_NAME", "youtube-media" if TIGRIS_ENABLED else ""
+).strip()
+USE_S3_STORAGE = env_bool(
+    "USE_S3_STORAGE", env_bool("TIGRIS_ENABLED", bool(AWS_STORAGE_BUCKET_NAME))
+)
+
+# Tests must never touch real media: use a throwaway local directory even if .env enables Tigris.
+# S3 tests opt in explicitly with override_settings + moto.
+TESTING = len(sys.argv) > 1 and sys.argv[1] == "test"
+if TESTING:
+    USE_S3_STORAGE = False
+    MEDIA_ROOT = Path(tempfile.mkdtemp(prefix="youtubeapp-test-media-"))
 AWS_S3_ENDPOINT_URL = os.getenv("AWS_S3_ENDPOINT_URL", "https://t3.storage.dev").strip()
 AWS_S3_REGION_NAME = os.getenv("AWS_S3_REGION_NAME", "auto").strip()
 AWS_S3_CUSTOM_DOMAIN = os.getenv("AWS_S3_CUSTOM_DOMAIN", "").strip()
