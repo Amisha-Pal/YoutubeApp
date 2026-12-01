@@ -1,0 +1,95 @@
+"""Helpers that let media code work with local disk and S3-compatible (Tigris) storage."""
+
+import os
+import shutil
+import tempfile
+from contextlib import contextmanager
+from urllib.parse import unquote, urlparse
+
+from django.conf import settings
+from django.core.files.storage import default_storage
+
+COPY_CHUNK_SIZE = 8 * 1024 * 1024
+
+
+def storage_local_path(storage, name):
+    try:
+        return storage.path(name)
+    except NotImplementedError:
+        return None
+
+
+@contextmanager
+def local_media_file(field_file):
+    """Yield a filesystem path for a stored file, downloading it to a temp file if remote."""
+    storage = field_file.storage
+    path = storage_local_path(storage, field_file.name)
+    if path:
+        yield path
+        return
+
+    suffix = os.path.splitext(field_file.name)[1]
+    fd, temp_path = tempfile.mkstemp(suffix=suffix)
+    try:
+        with os.fdopen(fd, "wb") as destination, storage.open(field_file.name, "rb") as source:
+            shutil.copyfileobj(source, destination, COPY_CHUNK_SIZE)
+        yield temp_path
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+
+def _storage_hosts():
+    hosts = set()
+    for value in (
+        getattr(settings, "AWS_S3_CUSTOM_DOMAIN", ""),
+        urlparse(getattr(settings, "AWS_S3_ENDPOINT_URL", "") or "").netloc,
+    ):
+        if value:
+            hosts.add(value.lower())
+    endpoint_host = urlparse(getattr(settings, "AWS_S3_ENDPOINT_URL", "") or "").netloc
+    bucket = getattr(settings, "AWS_STORAGE_BUCKET_NAME", "")
+    if endpoint_host and bucket:
+        hosts.add(f"{bucket}.{endpoint_host}".lower())
+    return hosts
+
+
+def storage_name_from_reference(value):
+    """Turn a stored media reference (storage name, /media/ URL or bucket URL) into a storage name.
+
+    Returns None for URLs that do not point at our media storage.
+    """
+    if not value or not isinstance(value, str):
+        return None
+
+    media_url = settings.MEDIA_URL if settings.MEDIA_URL.startswith("/") else f"/{settings.MEDIA_URL}"
+    parsed = urlparse(value)
+
+    if parsed.scheme in ("http", "https"):
+        path = unquote(parsed.path)
+        host = parsed.netloc.lower()
+        if path.startswith(media_url) and host not in _storage_hosts():
+            return path[len(media_url):]
+        if host not in _storage_hosts():
+            return None
+        name = path.lstrip("/")
+        bucket = getattr(settings, "AWS_STORAGE_BUCKET_NAME", "")
+        if bucket and not host.startswith(f"{bucket}.") and name.startswith(f"{bucket}/"):
+            name = name[len(bucket) + 1:]
+        location = getattr(settings, "AWS_LOCATION", "").strip("/")
+        if location and name.startswith(f"{location}/"):
+            name = name[len(location) + 1:]
+        return name or None
+
+    path = unquote(value)
+    if path.startswith(media_url):
+        return path[len(media_url):]
+    return path.lstrip("/") or None
+
+
+def media_reference_url(value, storage=None):
+    """Return a fresh (re-signed when needed) URL for a stored media reference."""
+    name = storage_name_from_reference(value)
+    if name is None:
+        return value
+    return (storage or default_storage).url(name)

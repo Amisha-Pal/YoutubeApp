@@ -1,6 +1,7 @@
 from django.urls import path
 from .views import (
     VideoListCreateView,
+    VideoDownloadView,
     VideoDetailView,
     VideoViewCountView,
     VideoReactionView,
@@ -36,6 +37,7 @@ urlpatterns = [
     path("subscriptions/feed/", SubscriptionFeedView.as_view(), name="subscription-feed"),
     path("subscriptions/", SubscribedChannelsView.as_view(), name="subscribed-channels"),
     path("<int:video_id>/", VideoDetailView.as_view(), name="video-detail"),
+    path("<int:video_id>/download/", VideoDownloadView.as_view(), name="video-download"),
     path("<int:video_id>/view/", VideoViewCountView.as_view(), name="video-view-count"),
     path("<int:video_id>/reaction/", VideoReactionView.as_view(), name="video-reaction"),
     path("<int:video_id>/comments/", CommentListCreateView.as_view(), name="comment-list-create"),
