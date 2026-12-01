@@ -1,6 +1,7 @@
 """Helpers that let media code work with local disk and S3-compatible (Tigris) storage."""
 
 import os
+import posixpath
 import shutil
 import tempfile
 from contextlib import contextmanager
@@ -31,8 +32,14 @@ def local_media_file(field_file):
     suffix = os.path.splitext(field_file.name)[1]
     fd, temp_path = tempfile.mkstemp(suffix=suffix)
     try:
-        with os.fdopen(fd, "wb") as destination, storage.open(field_file.name, "rb") as source:
-            shutil.copyfileobj(source, destination, COPY_CHUNK_SIZE)
+        with os.fdopen(fd, "wb") as destination:
+            bucket = getattr(storage, "bucket", None)
+            if bucket is not None:
+                # Stream straight to disk; S3File would buffer the whole upload in memory.
+                bucket.download_fileobj(s3_key(storage, field_file.name), destination)
+            else:
+                with storage.open(field_file.name, "rb") as source:
+                    shutil.copyfileobj(source, destination, COPY_CHUNK_SIZE)
         yield temp_path
     finally:
         if os.path.exists(temp_path):
@@ -52,6 +59,32 @@ def _storage_hosts():
     if endpoint_host and bucket:
         hosts.add(f"{bucket}.{endpoint_host}".lower())
     return hosts
+
+
+def s3_key(storage, name):
+    from storages.utils import clean_name
+
+    return storage._normalize_name(clean_name(name))
+
+
+def quality_directory(video):
+    return posixpath.join(posixpath.dirname(video.video_file.name), "qualities", str(video.id))
+
+
+def delete_quality_files(video):
+    """Delete every rendition stored for a video, including ones not yet recorded on the row."""
+    storage = video.video_file.storage
+    directory = quality_directory(video)
+    local_path = storage_local_path(storage, directory)
+    if local_path:
+        shutil.rmtree(local_path, ignore_errors=True)
+        return
+    try:
+        _, files = storage.listdir(directory)
+    except FileNotFoundError:
+        return
+    for filename in files:
+        storage.delete(posixpath.join(directory, filename))
 
 
 def storage_name_from_reference(value):

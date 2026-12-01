@@ -15,6 +15,7 @@ from rest_framework.test import APITestCase
 
 from .models import Video
 from .storage_utils import media_reference_url, storage_name_from_reference
+from . import tasks
 from .tasks import process_uploaded_video
 
 # Route the Tigris endpoint into moto so tests never reach the real service.
@@ -228,6 +229,35 @@ class TigrisStorageTests(APITestCase):
 
         response = self.client.get(reverse("videos:video-download", args=[video.id]))
         self.assertEqual(response.status_code, 404)
+
+    def test_download_url_is_signed_for_public_buckets(self):
+        video = self.make_video(360)
+        video.status = Video.Status.PUBLISHED
+        video.save()
+        storage = Video._meta.get_field("video_file").storage
+
+        with mock.patch.object(storage, "querystring_auth", False):
+            response = self.client.get(reverse("videos:video-download", args=[video.id]))
+
+        query = parse_qs(urlparse(response.data["url"]).query)
+        self.assertIn("X-Amz-Signature", query)
+        self.assertIn("response-content-disposition", query)
+
+    def test_video_deleted_during_processing_leaves_no_objects(self):
+        video = self.make_video(360)
+        real_generate = tasks.generate_video_qualities
+
+        def generate_then_delete(target, path):
+            result = real_generate(target, path)
+            self.client.force_authenticate(self.owner)
+            self.client.delete(reverse("videos:video-detail", args=[target.id]))
+            return result
+
+        with mock.patch.object(tasks, "generate_video_qualities", generate_then_delete):
+            message = process_uploaded_video(video.id)
+
+        self.assertIn("deleted during processing", message)
+        self.assertEqual(self.keys(), [])
 
     def test_uploads_with_same_name_do_not_overwrite(self):
         first = self.make_video(360)
