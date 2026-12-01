@@ -52,4 +52,5 @@ npm run lint && npm run build
 - Env: `VITE_API_BASE_URL=https://<api>.onrender.com/api/` (WebSocket URL defaults to `wss://<api>.onrender.com`).
 
 **Media checks**
-- `python manage.py audit_media [ids...]` lists, read-only, which originals, thumbnails and qualities each video can reach in storage and in `MEDIA_ROOT`.
+- `AWS_S3_CUSTOM_DOMAIN` is only used with a public bucket (`AWS_QUERYSTRING_AUTH=False`); custom-domain URLs are never signed.
+- Copy existing `MEDIA_ROOT` files to the bucket before enabling Tigris; `python manage.py audit_media [ids...]` lists, read-only, which originals, thumbnails and qualities each video can reach in storage and in `MEDIA_ROOT`.

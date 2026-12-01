@@ -291,7 +291,8 @@ if USE_S3_STORAGE:
             "bucket_name": AWS_STORAGE_BUCKET_NAME,
             "endpoint_url": AWS_S3_ENDPOINT_URL or None,
             "region_name": AWS_S3_REGION_NAME or None,
-            "custom_domain": AWS_S3_CUSTOM_DOMAIN or None,
+            # django-storages never signs custom-domain URLs, so a private bucket must not use one.
+            "custom_domain": (AWS_S3_CUSTOM_DOMAIN or None) if not AWS_QUERYSTRING_AUTH else None,
             "location": AWS_LOCATION,
             "signature_version": "s3v4",
             "addressing_style": os.getenv("AWS_S3_ADDRESSING_STYLE", "virtual"),
