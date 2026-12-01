@@ -1,7 +1,11 @@
-﻿import math
+﻿import json
+import logging
+import math
 import os
+import posixpath
 import shutil
 import subprocess
+import tempfile
 from celery import shared_task
 from django.core.files import File
 from .models import (
@@ -11,6 +15,9 @@ from .models import (
     NotificationPreference,
 )
 from .notification_utils import send_notification_to_user
+from .storage_utils import local_media_file
+
+logger = logging.getLogger(__name__)
 
 FFPROBE_PATH = (
     shutil.which("ffprobe")
@@ -27,67 +34,62 @@ def test_celery_task():
     print("Celery background task executed successfully!")
     return "Celery is working!"
 
-def generate_video_thumbnail(video):
+def generate_video_thumbnail(video, video_path):
     """Generate a thumbnail from the uploaded video."""
 
     if video.thumbnail:
         return "Existing thumbnail preserved."
 
-    video_path = video.video_file.path
-
-    thumbnail_dir = os.path.join(
-        os.path.dirname(video_path),
-        "generated_thumbnails",
-    )
-
-    os.makedirs(thumbnail_dir, exist_ok=True)
-
-    thumbnail_path = os.path.join(
-        thumbnail_dir,
-        f"video_{video.id}.jpg",
-    )
-
     timestamp = min(5, max(0, video.duration // 2))
 
-    subprocess.run(
-        [
-            FFMPEG_PATH,
-            "-y",
-            "-ss", str(timestamp),
-            "-i", video_path,
-            "-frames:v", "1",
-            "-vf",
-            "scale=1280:720:force_original_aspect_ratio=decrease,"
-            "pad=1280:720:(ow-iw)/2:(oh-ih)/2",
-            "-q:v", "2",
-            thumbnail_path,
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=120,
-    )
+    with tempfile.TemporaryDirectory() as work_dir:
+        thumbnail_path = os.path.join(work_dir, f"video_{video.id}.jpg")
 
-    if not os.path.exists(thumbnail_path):
-        raise FileNotFoundError("Generated thumbnail was not created.")
-
-    with open(thumbnail_path, "rb") as thumbnail_file:
-        video.thumbnail.save(
-            f"video_{video.id}.jpg",
-            File(thumbnail_file),
-            save=False,
+        subprocess.run(
+            [
+                FFMPEG_PATH,
+                "-y",
+                "-ss", str(timestamp),
+                "-i", video_path,
+                "-frames:v", "1",
+                "-vf",
+                "scale=1280:720:force_original_aspect_ratio=decrease,"
+                "pad=1280:720:(ow-iw)/2:(oh-ih)/2",
+                "-q:v", "2",
+                thumbnail_path,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=120,
         )
 
+        if not os.path.exists(thumbnail_path):
+            raise FileNotFoundError("Generated thumbnail was not created.")
+
+        with open(thumbnail_path, "rb") as thumbnail_file:
+            video.thumbnail.save(
+                f"video_{video.id}.jpg",
+                File(thumbnail_file),
+                save=False,
+            )
+
     video.save(update_fields=["thumbnail"])
-    os.remove(thumbnail_path)
     return "Thumbnail generated successfully."
 
-def generate_video_qualities(video):
-    """Generate multiple MP4 resolutions using FFmpeg."""
 
-    video_path = video.video_file.path
+def quality_storage_name(video, label):
+    return posixpath.join(
+        posixpath.dirname(video.video_file.name),
+        "qualities",
+        str(video.id),
+        f"{label}.mp4",
+    )
 
-    # Original video resolution detect karo
+
+def generate_video_qualities(video, video_path):
+    """Generate multiple MP4 resolutions using FFmpeg and store them next to the original."""
+
     probe = subprocess.run(
         [
             FFPROBE_PATH,
@@ -103,18 +105,13 @@ def generate_video_qualities(video):
         timeout=60,
     )
 
-    import json
-    video_info = json.loads(probe.stdout)
-
-    streams = video_info.get("streams", [])
+    streams = json.loads(probe.stdout).get("streams", [])
 
     if not streams:
         raise ValueError("Video stream not found.")
 
-    original_width = int(streams[0]["width"])
     original_height = int(streams[0]["height"])
 
-    # Available qualities
     quality_options = [
         ("360p", 360),
         ("480p", 480),
@@ -122,62 +119,75 @@ def generate_video_qualities(video):
         ("1080p", 1080),
     ]
 
-    output_dir = os.path.join(
-        os.path.dirname(video_path),
-        "qualities",
-        str(video.id),
-    )
-
-    os.makedirs(output_dir, exist_ok=True)
-
+    storage = video.video_file.storage
     generated = {}
 
-    for label, target_height in quality_options:
+    with tempfile.TemporaryDirectory() as work_dir:
+        for label, target_height in quality_options:
+            if original_height < target_height:
+                continue
 
-        if original_height < target_height:
-            continue
+            output_path = os.path.join(work_dir, f"{label}.mp4")
 
-        output_path = os.path.join(
-            output_dir,
-            f"{label}.mp4",
-        )
+            subprocess.run(
+                [
+                    FFMPEG_PATH,
+                    "-y",
+                    "-i", video_path,
+                    "-vf",
+                    f"scale=-2:{target_height}:force_divisible_by=2",
+                    "-c:v", "libx264",
+                    "-preset", "fast",
+                    "-crf", "23",
+                    "-c:a", "aac",
+                    "-b:a", "128k",
+                    "-movflags", "+faststart",
+                    output_path,
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=3600,
+            )
 
-        subprocess.run(
-            [
-                FFMPEG_PATH,
-                "-y",
-                "-i", video_path,
-                "-vf",
-                f"scale=-2:{target_height}:force_divisible_by=2",
-                "-c:v", "libx264",
-                "-preset", "fast",
-                "-crf", "23",
-                "-c:a", "aac",
-                "-b:a", "128k",
-                "-movflags", "+faststart",
-                output_path,
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=3600,
-        )
+            name = quality_storage_name(video, label)
+            if storage.exists(name):
+                storage.delete(name)
+            with open(output_path, "rb") as quality_file:
+                generated[label] = storage.save(name, File(quality_file))
+            os.remove(output_path)
 
-        quality_file_name = os.path.join(
-            os.path.dirname(video.video_file.name),
-            "qualities",
-            str(video.id),
-            f"{label}.mp4",
-        ).replace("\\", "/")
-
-        generated[label] = video.video_file.storage.url(
-            quality_file_name
-        )
-
+    # Stores storage names; serializers turn them into (signed) URLs per request.
     video.video_qualities = generated
     video.save(update_fields=["video_qualities"])
 
     return generated
+
+def _process_media(video, video_path):
+    result = subprocess.run(
+        [
+            FFPROBE_PATH,
+            "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            video_path,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+
+    duration_seconds = float(result.stdout.strip())
+
+    if not math.isfinite(duration_seconds) or duration_seconds <= 0:
+        raise ValueError("Invalid video duration.")
+
+    video.duration = math.ceil(duration_seconds)
+    thumbnail_message = generate_video_thumbnail(video, video_path)
+    quality_results = generate_video_qualities(video, video_path)
+    return video.duration, thumbnail_message, quality_results
+
 
 @shared_task
 def process_uploaded_video(video_id):
@@ -200,32 +210,12 @@ def process_uploaded_video(video_id):
             video.status == Video.Status.PUBLISHED
         )
 
-        # Extract actual video duration using FFprobe.
-        result = subprocess.run(
-            [
-                FFPROBE_PATH,
-                "-v", "error",
-                "-show_entries", "format=duration",
-                "-of", "default=noprint_wrappers=1:nokey=1",
-                video.video_file.path,
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=60,
-        )
+        with local_media_file(video.video_file) as video_path:
+            duration, thumbnail_message, quality_results = _process_media(
+                video, video_path
+            )
 
-        duration_seconds = float(result.stdout.strip())
-
-        if not math.isfinite(duration_seconds) or duration_seconds <= 0:
-            raise ValueError("Invalid video duration.")
-
-        video.duration = math.ceil(duration_seconds)
-        # Generate thumbnail if user did not upload one.
-        thumbnail_message = generate_video_thumbnail(video)
-
-        # Generate multiple video resolutions.
-        quality_results = generate_video_qualities(video)
+        video.duration = duration
 
         # Publish only after successful processing.
         video.status = Video.Status.PUBLISHED
@@ -291,6 +281,7 @@ def process_uploaded_video(video_id):
         return f"Video {video_id} does not exist."
 
     except Exception as error:
+        logger.exception("Processing failed for video %s", video_id)
         if video is not None:
             video.status = Video.Status.FAILED
             video.save(update_fields=["status"])

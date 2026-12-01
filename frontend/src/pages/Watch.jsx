@@ -663,6 +663,14 @@ export default function Watch() {
     window.setTimeout(() => setShareMessage(""), 3000);
   }
 
+  async function refreshVideoSources() {
+    const response = await axiosClient.get(`videos/${id}/`);
+    return {
+      src: response.data.video_file,
+      qualities: response.data.video_qualities || {},
+    };
+  }
+
   // Video download
   async function handleDownload() {
     if (!video.videoUrl) {
@@ -674,33 +682,30 @@ export default function Watch() {
     try {
       setShareMessage("Video download ho rahi hai...");
 
-      const downloadUrl =
-        videoRef.current?.currentSrc || toAbsoluteMediaUrl(video.videoUrl);
-      const response = await fetch(downloadUrl);
-
-      if (!response.ok) {
-        throw new Error("Video download failed");
-      }
-
-      const blob = await response.blob();
-      const blobUrl = window.URL.createObjectURL(blob);
-
+      const { data } = await axiosClient.get(`videos/${video.id}/download/`);
       const link = document.createElement("a");
-      link.href = blobUrl;
-      const extension =
-        new URL(downloadUrl, window.location.href).pathname
-          .split(".")
-          .pop()
-          ?.toLowerCase() || "mp4";
-      const safeTitle =
-        (video.title || "video").replace(/[\\/:*?"<>|]+/g, "").trim() || "video";
-      link.download = `${safeTitle}.${extension.length <= 5 ? extension : "mp4"}`;
+      link.download = data.filename;
+      let blobUrl = null;
+
+      if (data.direct) {
+        // Cloud storage URL is signed with Content-Disposition: attachment.
+        link.href = data.url;
+      } else {
+        const response = await fetch(toAbsoluteMediaUrl(data.url));
+        if (!response.ok) {
+          throw new Error("Video download failed");
+        }
+        blobUrl = window.URL.createObjectURL(await response.blob());
+        link.href = blobUrl;
+      }
 
       document.body.appendChild(link);
       link.click();
       link.remove();
 
-      window.URL.revokeObjectURL(blobUrl);
+      if (blobUrl) {
+        window.URL.revokeObjectURL(blobUrl);
+      }
 
       setShareMessage("Video download start ho gayi!");
     } catch (error) {
@@ -1039,6 +1044,7 @@ export default function Watch() {
                 onToggleCinemaMode={handleToggleTheaterMode}
                 onEnded={handlePlaylistVideoEnded}
                 onPlay={handleVideoPlay}
+                onRefreshSources={refreshVideoSources}
               />
             ) : (
               <div
