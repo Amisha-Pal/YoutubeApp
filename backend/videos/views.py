@@ -85,18 +85,29 @@ def accessible_videos(user):
 
 def delete_video_files(video):
     try:
+        # Delete original video from configured storage.
         if video.video_file:
-            qualities_dir = os.path.join(
-                os.path.dirname(video.video_file.path),
-                "qualities",
-                str(video.id),
-            )
-            shutil.rmtree(qualities_dir, ignore_errors=True)
             video.video_file.delete(save=False)
+
+        # Delete all generated quality videos.
+        qualities = video.video_qualities or {}
+
+        storage = video.video_file.storage if video.video_file else None
+
+        if storage:
+            for object_key in qualities.values():
+                if object_key and storage.exists(object_key):
+                    storage.delete(object_key)
+
+        # Delete thumbnail from configured storage.
         if video.thumbnail:
             video.thumbnail.delete(save=False)
+
     except Exception:
-        logger.exception("Failed to delete files for video %s", video.id)
+        logger.exception(
+            "Failed to delete files for video %s",
+            video.id,
+        )
 
 class VideoListCreateView(generics.ListCreateAPIView):
     serializer_class = VideoSerializer
@@ -229,23 +240,35 @@ class VideoDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     def perform_update(self, serializer):
         instance = serializer.instance
-        # Processing may have finished since this instance was loaded; keep
-        # the worker's fields instead of overwriting them with stale values.
+
         instance.refresh_from_db(
             fields=["status", "duration", "video_qualities"]
         )
-        old_thumbnail = instance.thumbnail.name if instance.thumbnail else ""
+
+        old_thumbnail = (
+            instance.thumbnail.name if instance.thumbnail else ""
+        )
+
+        old_thumbnail_storage = (
+            instance.thumbnail.storage if instance.thumbnail else None
+        )
 
         video = serializer.save()
 
-        new_thumbnail = video.thumbnail.name if video.thumbnail else ""
-        if old_thumbnail and old_thumbnail != new_thumbnail:
-            video.thumbnail.storage.delete(old_thumbnail)
+        new_thumbnail = (
+            video.thumbnail.name if video.thumbnail else ""
+        )
+
+        if (
+            old_thumbnail
+            and old_thumbnail != new_thumbnail
+            and old_thumbnail_storage
+        ):
+            old_thumbnail_storage.delete(old_thumbnail)
 
     def perform_destroy(self, instance):
         delete_video_files(instance)
         instance.delete()
-
 
 class MyVideosView(generics.ListAPIView):
     """All of the current user's uploads, including processing/private ones."""

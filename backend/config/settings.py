@@ -53,6 +53,7 @@ INSTALLED_APPS = [
     # Third-party applications
     "rest_framework",
     "corsheaders",
+    "storages",
 
     # YouTube application apps
     "accounts",
@@ -265,3 +266,57 @@ EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
 EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
 EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "True").lower() == "true"
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "no-reply@localhost")
+
+
+# Tigris Object Storage Configuration
+TIGRIS_ENABLED = (
+    os.getenv("TIGRIS_ENABLED", "False").lower() == "true"
+)
+
+if TIGRIS_ENABLED:
+    STORAGES = {
+        "default": {
+            "BACKEND": "storages.backends.s3.S3Storage",
+            "OPTIONS": {
+                "access_key": os.getenv("AWS_ACCESS_KEY_ID"),
+                "secret_key": os.getenv("AWS_SECRET_ACCESS_KEY"),
+                "bucket_name": os.getenv(
+                    "AWS_STORAGE_BUCKET_NAME",
+                    "youtube-media",
+                ),
+                "endpoint_url": os.getenv(
+                    "AWS_S3_ENDPOINT_URL",
+                    "https://t3.storage.dev",
+                ),
+                "region_name": os.getenv(
+                    "AWS_S3_REGION_NAME",
+                    "auto",
+                ),
+                "signature_version": "s3v4",
+                "querystring_auth": True,
+                "querystring_expire": 3600,
+                "file_overwrite": False,
+                "default_acl": None,
+                "object_parameters": {
+                    "CacheControl": "max-age=86400",
+                },
+            },
+        },
+        "staticfiles": {
+            "BACKEND": (
+                "django.contrib.staticfiles.storage.StaticFilesStorage"
+            ),
+        },
+    }
+else:
+    STORAGES = {
+        "default": {
+            "BACKEND": "django.core.files.storage.FileSystemStorage",
+        },
+        "staticfiles": {
+            "BACKEND": (
+                "django.contrib.staticfiles.storage.StaticFilesStorage"
+            ),
+        },
+    }
+    

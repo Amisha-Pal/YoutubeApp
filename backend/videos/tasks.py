@@ -1,9 +1,13 @@
-﻿import math
+﻿import json
+import math
 import os
 import shutil
 import subprocess
+import tempfile
+
 from celery import shared_task
 from django.core.files import File
+
 from .models import (
     Video,
     Notification,
@@ -12,38 +16,94 @@ from .models import (
 )
 from .notification_utils import send_notification_to_user
 
+
+# --------------------------------------------------
+# FFMPEG CONFIGURATION
+# --------------------------------------------------
+
 FFPROBE_PATH = (
-    shutil.which("ffprobe")
+    os.getenv("FFPROBE_PATH")
+    or shutil.which("ffprobe")
     or r"D:\FFmpeg-Windows\ffmpeg-9.0.2-essentials_build\bin\ffprobe.exe"
 )
 
 FFMPEG_PATH = (
-    shutil.which("ffmpeg")
+    os.getenv("FFMPEG_PATH")
+    or shutil.which("ffmpeg")
     or r"D:\FFmpeg-Windows\ffmpeg-9.0.2-essentials_build\bin\ffmpeg.exe"
 )
+
+
+def check_ffmpeg():
+    """Ensure FFmpeg and FFprobe executables are available."""
+
+    if not os.path.isfile(FFMPEG_PATH) and not shutil.which(FFMPEG_PATH):
+        raise FileNotFoundError(
+            f"FFmpeg not found: {FFMPEG_PATH}"
+        )
+
+    if not os.path.isfile(FFPROBE_PATH) and not shutil.which(FFPROBE_PATH):
+        raise FileNotFoundError(
+            f"FFprobe not found: {FFPROBE_PATH}"
+        )
+
+
+# --------------------------------------------------
+# CELERY TEST TASK
+# --------------------------------------------------
 
 @shared_task
 def test_celery_task():
     print("Celery background task executed successfully!")
     return "Celery is working!"
 
-def generate_video_thumbnail(video):
-    """Generate a thumbnail from the uploaded video."""
+
+# --------------------------------------------------
+# DOWNLOAD VIDEO FROM STORAGE
+# --------------------------------------------------
+
+def download_video_to_temp(video, temp_dir):
+    """
+    Download video from current storage (local or Tigris)
+    into a temporary local file for FFmpeg processing.
+    """
+
+    storage = video.video_file.storage
+
+    extension = os.path.splitext(video.video_file.name)[1] or ".mp4"
+
+    local_path = os.path.join(
+        temp_dir,
+        f"original_video{extension}",
+    )
+
+    with storage.open(video.video_file.name, "rb") as source:
+        with open(local_path, "wb") as destination:
+            shutil.copyfileobj(source, destination)
+
+    if not os.path.exists(local_path):
+        raise FileNotFoundError("Video download failed.")
+
+    if os.path.getsize(local_path) == 0:
+        raise ValueError("Downloaded video is empty.")
+
+    return local_path
+
+
+# --------------------------------------------------
+# GENERATE VIDEO THUMBNAIL
+# --------------------------------------------------
+
+def generate_video_thumbnail(video, video_path, temp_dir):
+    """Generate and upload thumbnail to configured storage."""
 
     if video.thumbnail:
         return "Existing thumbnail preserved."
 
-    video_path = video.video_file.path
-
-    thumbnail_dir = os.path.join(
-        os.path.dirname(video_path),
-        "generated_thumbnails",
-    )
-
-    os.makedirs(thumbnail_dir, exist_ok=True)
+    check_ffmpeg()
 
     thumbnail_path = os.path.join(
-        thumbnail_dir,
+        temp_dir,
         f"video_{video.id}.jpg",
     )
 
@@ -69,7 +129,9 @@ def generate_video_thumbnail(video):
     )
 
     if not os.path.exists(thumbnail_path):
-        raise FileNotFoundError("Generated thumbnail was not created.")
+        raise FileNotFoundError(
+            "Generated thumbnail was not created."
+        )
 
     with open(thumbnail_path, "rb") as thumbnail_file:
         video.thumbnail.save(
@@ -79,15 +141,22 @@ def generate_video_thumbnail(video):
         )
 
     video.save(update_fields=["thumbnail"])
-    os.remove(thumbnail_path)
+
     return "Thumbnail generated successfully."
 
-def generate_video_qualities(video):
-    """Generate multiple MP4 resolutions using FFmpeg."""
 
-    video_path = video.video_file.path
+# --------------------------------------------------
+# GENERATE VIDEO QUALITIES
+# --------------------------------------------------
 
-    # Original video resolution detect karo
+def generate_video_qualities(video, video_path, temp_dir):
+    """Generate multiple MP4 resolutions and upload them to storage."""
+
+    check_ffmpeg()
+
+    storage = video.video_file.storage
+
+    # Detect original video resolution.
     probe = subprocess.run(
         [
             FFPROBE_PATH,
@@ -103,7 +172,6 @@ def generate_video_qualities(video):
         timeout=60,
     )
 
-    import json
     video_info = json.loads(probe.stdout)
 
     streams = video_info.get("streams", [])
@@ -114,21 +182,15 @@ def generate_video_qualities(video):
     original_width = int(streams[0]["width"])
     original_height = int(streams[0]["height"])
 
-    # Available qualities
+    if original_width <= 0 or original_height <= 0:
+        raise ValueError("Invalid video resolution.")
+
     quality_options = [
         ("360p", 360),
         ("480p", 480),
         ("720p", 720),
         ("1080p", 1080),
     ]
-
-    output_dir = os.path.join(
-        os.path.dirname(video_path),
-        "qualities",
-        str(video.id),
-    )
-
-    os.makedirs(output_dir, exist_ok=True)
 
     generated = {}
 
@@ -138,7 +200,7 @@ def generate_video_qualities(video):
             continue
 
         output_path = os.path.join(
-            output_dir,
+            temp_dir,
             f"{label}.mp4",
         )
 
@@ -163,35 +225,59 @@ def generate_video_qualities(video):
             timeout=3600,
         )
 
-        quality_file_name = os.path.join(
-            os.path.dirname(video.video_file.name),
-            "qualities",
-            str(video.id),
-            f"{label}.mp4",
-        ).replace("\\", "/")
+        if not os.path.exists(output_path):
+            raise FileNotFoundError(
+                f"{label} quality video was not generated."
+            )
 
-        generated[label] = video.video_file.storage.url(
-            quality_file_name
+        # Store quality videos under videos/qualities/<video_id>/
+        object_key = (
+            f"videos/qualities/{video.id}/{label}.mp4"
         )
 
+        # Remove old object before retrying an upload.
+        if storage.exists(object_key):
+            storage.delete(object_key)
+
+        # Upload generated video to current storage.
+        with open(output_path, "rb") as quality_file:
+            saved_key = storage.save(
+                object_key,
+                File(quality_file),
+            )
+
+        # Store object key, NOT signed URL.
+        generated[label] = saved_key
+
     video.video_qualities = generated
+
     video.save(update_fields=["video_qualities"])
 
     return generated
 
+
+# --------------------------------------------------
+# PROCESS UPLOADED VIDEO
+# --------------------------------------------------
+
 @shared_task
 def process_uploaded_video(video_id):
+
     video = None
 
     try:
-        video = Video.objects.select_related("owner").get(id=video_id)
+        video = Video.objects.select_related("owner").get(
+            id=video_id
+        )
 
         if not video.video_file:
             video.status = Video.Status.FAILED
             video.save(update_fields=["status"])
             return "Video file not found."
 
-        if not video.video_file.storage.exists(video.video_file.name):
+        storage = video.video_file.storage
+
+        if not storage.exists(video.video_file.name):
             video.status = Video.Status.FAILED
             video.save(update_fields=["status"])
             return "Video file does not exist on storage."
@@ -200,60 +286,102 @@ def process_uploaded_video(video_id):
             video.status == Video.Status.PUBLISHED
         )
 
-        # Extract actual video duration using FFprobe.
-        result = subprocess.run(
-            [
-                FFPROBE_PATH,
-                "-v", "error",
-                "-show_entries", "format=duration",
-                "-of", "default=noprint_wrappers=1:nokey=1",
-                video.video_file.path,
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=60,
-        )
+        check_ffmpeg()
 
-        duration_seconds = float(result.stdout.strip())
+        # Temporary directory is automatically removed
+        # after processing completes.
+        with tempfile.TemporaryDirectory(
+            prefix=f"video_{video.id}_"
+        ) as temp_dir:
 
-        if not math.isfinite(duration_seconds) or duration_seconds <= 0:
-            raise ValueError("Invalid video duration.")
+            # Download original video from storage.
+            video_path = download_video_to_temp(
+                video,
+                temp_dir,
+            )
 
-        video.duration = math.ceil(duration_seconds)
-        # Generate thumbnail if user did not upload one.
-        thumbnail_message = generate_video_thumbnail(video)
+            # Extract actual video duration.
+            result = subprocess.run(
+                [
+                    FFPROBE_PATH,
+                    "-v", "error",
+                    "-show_entries", "format=duration",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                    video_path,
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=60,
+            )
 
-        # Generate multiple video resolutions.
-        quality_results = generate_video_qualities(video)
+            duration_seconds = float(result.stdout.strip())
+
+            if (
+                not math.isfinite(duration_seconds)
+                or duration_seconds <= 0
+            ):
+                raise ValueError("Invalid video duration.")
+
+            video.duration = math.ceil(duration_seconds)
+
+            # Generate thumbnail if user did not upload one.
+            thumbnail_message = generate_video_thumbnail(
+                video,
+                video_path,
+                temp_dir,
+            )
+
+            # Generate and upload multiple resolutions.
+            quality_results = generate_video_qualities(
+                video,
+                video_path,
+                temp_dir,
+            )
+
+        # Temporary files are now cleaned up.
 
         # Publish only after successful processing.
         video.status = Video.Status.PUBLISHED
-        video.save(update_fields=["duration", "status"])
+
+        video.save(
+            update_fields=["duration", "status"]
+        )
 
         # Owner may have changed visibility while processing ran.
-        video.refresh_from_db(fields=["visibility", "title"])
+        video.refresh_from_db(
+            fields=["visibility", "title"]
+        )
 
-                # Notify only subscribers who have enabled new video notifications.
+        # --------------------------------------------------
+        # SEND NOTIFICATIONS TO SUBSCRIBERS
+        # --------------------------------------------------
+
         if (
             not already_published
             and video.visibility == Video.Visibility.PUBLIC
         ):
+
             subscriber_ids = list(
                 Subscription.objects.filter(
                     channel=video.owner
-                ).values_list("subscriber_id", flat=True)
+                ).values_list(
+                    "subscriber_id",
+                    flat=True,
+                )
             )
 
-            # Find subscribers who have explicitly disabled new video alerts.
             disabled_subscriber_ids = set(
                 NotificationPreference.objects.filter(
                     user_id__in=subscriber_ids,
                     new_video=False,
-                ).values_list("user_id", flat=True)
+                ).values_list(
+                    "user_id",
+                    flat=True,
+                )
             )
 
-            # Subscribers without preferences are enabled by default.
             enabled_subscriber_ids = [
                 subscriber_id
                 for subscriber_id in subscriber_ids
@@ -265,7 +393,9 @@ def process_uploaded_video(video_id):
                     recipient_id=subscriber_id,
                     sender=video.owner,
                     video=video,
-                    notification_type=Notification.NotificationType.NEW_VIDEO,
+                    notification_type=(
+                        Notification.NotificationType.NEW_VIDEO
+                    ),
                     message=(
                         f"{video.owner.username} uploaded a new video: "
                         f"{video.title}"
@@ -275,7 +405,10 @@ def process_uploaded_video(video_id):
             ]
 
             if notifications:
-                Notification.objects.bulk_create(notifications)
+
+                Notification.objects.bulk_create(
+                    notifications
+                )
 
                 for notification in notifications:
                     send_notification_to_user(notification)
@@ -283,7 +416,8 @@ def process_uploaded_video(video_id):
         return (
             f"Video {video_id} processed successfully. "
             f"Duration: {video.duration} seconds. "
-            f"Qualities generated: {', '.join(quality_results.keys()) or 'None'}. "
+            f"Qualities generated: "
+            f"{', '.join(quality_results.keys()) or 'None'}. "
             f"{thumbnail_message}"
         )
 
@@ -291,8 +425,10 @@ def process_uploaded_video(video_id):
         return f"Video {video_id} does not exist."
 
     except Exception as error:
+
         if video is not None:
             video.status = Video.Status.FAILED
             video.save(update_fields=["status"])
 
         return f"Video processing failed: {str(error)}"
+        

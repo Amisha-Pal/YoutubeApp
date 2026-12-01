@@ -10,6 +10,7 @@ from .models import (
     Playlist,
     PlaylistVideo,
 )
+from django.core.files.storage import default_storage
 
 class VideoSerializer(serializers.ModelSerializer):
 
@@ -18,7 +19,7 @@ class VideoSerializer(serializers.ModelSerializer):
     likes_count = serializers.SerializerMethodField()
     dislikes_count = serializers.SerializerMethodField()
     user_reaction = serializers.SerializerMethodField()
-    video_qualities = serializers.ReadOnlyField()
+    video_qualities = serializers.SerializerMethodField()
 
     video_file = serializers.FileField(
         required=True,
@@ -168,6 +169,27 @@ class VideoSerializer(serializers.ModelSerializer):
         ).first()
 
         return reaction.reaction if reaction else None
+
+    def get_video_qualities(self, obj):
+        qualities = obj.video_qualities or {}
+
+        if not qualities:
+            return {}
+
+        storage = default_storage
+        result = {}
+
+        for quality, object_key in qualities.items():
+            if not object_key:
+                continue
+
+            try:
+                # Generate a fresh signed URL for private Tigris objects.
+                result[quality] = storage.url(object_key)
+            except Exception:
+                result[quality] = None
+
+        return result
 
 class CommentSerializer(serializers.ModelSerializer):
 
