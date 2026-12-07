@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import PageLayout from "./PageLayout";
 import VideoCard from "./VideoCard";
+import ShortCard from "./ShortCard";
 import AuthModal from "./AuthModal";
 import axiosClient from "../api/axiosClient";
 import { formatVideo } from "../utils/format";
@@ -14,8 +15,10 @@ export default function VideoFeedPage({
   requiresAuth = false,
   emptyTitle = "No videos yet",
   emptyMessage = "Check back later for new videos.",
+  variant = "videos",
   children,
 }) {
+  const Card = variant === "shorts" ? ShortCard : VideoCard;
   const [videos, setVideos] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -83,7 +86,7 @@ export default function VideoFeedPage({
         ) : (
           <>
             {children}
-            <div className="video-grid">
+            <div className={variant === "shorts" ? "shorts-grid" : "video-grid"}>
               {loading ? (
                 <div className="empty-results"><h2>Loading videos...</h2></div>
               ) : error ? (
@@ -91,7 +94,7 @@ export default function VideoFeedPage({
               ) : videos.length === 0 ? (
                 <div className="empty-results"><h2>{emptyTitle}</h2><p>{emptyMessage}</p></div>
               ) : (
-                videos.map((video) => <VideoCard key={video.id} video={video} />)
+                videos.map((video) => <Card key={video.id} video={video} />)
               )}
             </div>
             {nextPage && !loading && (

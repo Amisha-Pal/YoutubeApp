@@ -46,6 +46,7 @@ export function formatVideo(video) {
     views: formatViews(video.views_count),
     uploaded: formatUploadedDate(video.created_at),
     duration: formatDuration(video.duration),
+    isShort: Boolean(video.is_short),
     category: video.category,
     visibility: video.visibility,
     status: video.status,

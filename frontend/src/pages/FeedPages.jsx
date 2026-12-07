@@ -30,8 +30,10 @@ export function Shorts() {
     <VideoFeedPage
       title="Shorts"
       icon={Clapperboard}
-      params={{ duration: "short", sort: "latest" }}
-      emptyMessage="Videos up to 60 seconds long will appear here."
+      params={{ type: "shorts", sort: "latest" }}
+      variant="shorts"
+      emptyTitle="No Shorts yet"
+      emptyMessage="Vertical videos up to 60 seconds long will appear here."
     />
   );
 }

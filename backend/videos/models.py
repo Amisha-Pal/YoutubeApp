@@ -1,6 +1,20 @@
 from django.conf import settings
 from django.db import models
 
+# A Short is at most this long and vertical or square (YouTube's rule).
+SHORT_MAX_DURATION = 60
+
+
+def shorts_filter():
+    """Q for Shorts, based on the probed duration and display size; unprobed videos (0x0) are never Shorts."""
+    return models.Q(
+        duration__gt=0,
+        duration__lte=SHORT_MAX_DURATION,
+        width__gt=0,
+        height__gte=models.F("width"),
+    )
+
+
 class Video(models.Model):
 
     class Status(models.TextChoices):
@@ -69,6 +83,9 @@ class Video(models.Model):
     )
 
     duration = models.PositiveIntegerField(default=0)
+    # Display size after rotation, set by FFprobe during processing; 0 means not probed yet.
+    width = models.PositiveIntegerField(default=0)
+    height = models.PositiveIntegerField(default=0)
     views_count = models.PositiveBigIntegerField(default=0)
 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -79,6 +96,13 @@ class Video(models.Model):
 
     def __str__(self):
         return self.title
+
+    @property
+    def is_short(self):
+        return (
+            0 < self.duration <= SHORT_MAX_DURATION
+            and 0 < self.width <= self.height
+        )
 
 class VideoReaction(models.Model):
 

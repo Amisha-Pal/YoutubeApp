@@ -3,6 +3,7 @@ import Navbar from "../components/Navbar";
 import Sidebar from "../components/Sidebar";
 import CategoryBar from "../components/CategoryBar";
 import VideoCard from "../components/VideoCard";
+import ShortsShelf from "../components/ShortsShelf";
 import axiosClient from "../api/axiosClient";
 import { formatVideo } from "../utils/format";
 
@@ -13,6 +14,7 @@ export default function Home() {
   const [sortBy, setSortBy] = useState("latest");
 
   const [videos, setVideos] = useState([]);
+  const [shorts, setShorts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -29,23 +31,29 @@ export default function Home() {
         setError("");
 
         const query = searchQuery.trim();
+        const filters = {
+          ...(query ? { search: query } : {}),
+          ...(activeCategory !== "All"
+            ? { category: activeCategory }
+            : {}),
+          sort: sortBy,
+          page: 1,
+        };
 
-        const response = await axiosClient.get("videos/", {
-          params: {
-            ...(query ? { search: query } : {}),
-            ...(activeCategory !== "All"
-              ? { category: activeCategory }
-              : {}),
-            sort: sortBy,
-            page: 1,
-          },
-        });
+        // Regular grid and Shorts shelf are separate feeds; a failed Shorts request only hides the shelf.
+        const [response, shortsResponse] = await Promise.all([
+          axiosClient.get("videos/", { params: { ...filters, type: "videos" } }),
+          axiosClient
+            .get("videos/", { params: { ...filters, type: "shorts" } })
+            .catch(() => null),
+        ]);
 
         if (isCancelled) return;
 
         const formattedVideos = response.data.results.map(formatVideo);
 
         setVideos(formattedVideos);
+        setShorts(shortsResponse ? shortsResponse.data.results.map(formatVideo) : []);
         setPage(1);
         setHasMore(Boolean(response.data.next));
       } catch (err) {
@@ -82,6 +90,7 @@ export default function Home() {
             ? { category: activeCategory }
             : {}),
           sort: sortBy,
+          type: "videos",
           page: nextPage,
         },
       });
@@ -181,6 +190,8 @@ export default function Home() {
               </div>
             )}
           </section>
+
+          {!loading && !error && <ShortsShelf shorts={shorts} />}
         </main>
       </div>
     </div>

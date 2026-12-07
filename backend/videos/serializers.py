@@ -21,6 +21,7 @@ class VideoSerializer(serializers.ModelSerializer):
     dislikes_count = serializers.SerializerMethodField()
     user_reaction = serializers.SerializerMethodField()
     video_qualities = serializers.SerializerMethodField()
+    is_short = serializers.BooleanField(read_only=True)
 
     video_file = serializers.FileField(
         required=True,
@@ -65,6 +66,9 @@ class VideoSerializer(serializers.ModelSerializer):
             "thumbnail",
             "status",
             "duration",
+            "width",
+            "height",
+            "is_short",
             "views_count",
             "created_at",
             "updated_at",
@@ -79,6 +83,8 @@ class VideoSerializer(serializers.ModelSerializer):
             "owner_username",
             "status",
             "duration",
+            "width",
+            "height",
             "views_count",
             "created_at",
             "updated_at",

@@ -1,6 +1,7 @@
 import { BrowserRouter, Routes, Route, Navigate, useParams } from "react-router-dom";
 import Home from "./pages/Home";
 import Watch from "./pages/Watch";
+import ShortsViewer from "./pages/ShortsViewer";
 import WatchLater from "./pages/WatchLater";
 import History from "./pages/History";
 import You from "./pages/You";
@@ -50,6 +51,7 @@ function App() {
             <Route path="/liked-videos" element={<LikedVideos />} />
             <Route path="/trending" element={<Trending />} />
             <Route path="/shorts" element={<Shorts />} />
+            <Route path="/shorts/:id" element={<ShortsViewer />} />
             <Route path="/music" element={<CategoryFeed key="Music" category="Music" />} />
             <Route path="/gaming" element={<CategoryFeed key="Gaming" category="Gaming" />} />
             <Route path="/sports" element={<CategoryFeed key="Sports" category="Sports" />} />

@@ -29,6 +29,7 @@ from .models import (
     NotificationPreference,
     Playlist,
     PlaylistVideo,
+    shorts_filter,
 )
 
 from .serializers import (
@@ -200,10 +201,7 @@ class VideoListCreateView(generics.ListCreateAPIView):
                 # Filter videos by duration
         duration_filter = self.request.query_params.get("duration", "").strip()
 
-        if duration_filter == "short":
-            queryset = queryset.filter(duration__gt=0, duration__lte=60)
-
-        elif duration_filter == "under_4":
+        if duration_filter == "under_4":
             queryset = queryset.filter(duration__lt=240)
 
         elif duration_filter == "4_to_20":
@@ -214,6 +212,15 @@ class VideoListCreateView(generics.ListCreateAPIView):
 
         elif duration_filter == "over_20":
             queryset = queryset.filter(duration__gt=1200)
+
+        # type=shorts: only Shorts; type=videos: everything except Shorts.
+        # duration=short is the older spelling of type=shorts.
+        video_type = self.request.query_params.get("type", "").strip()
+
+        if video_type == "shorts" or duration_filter == "short":
+            queryset = queryset.filter(shorts_filter())
+        elif video_type == "videos":
+            queryset = queryset.exclude(shorts_filter())
 
         # Sort videos
         sort_by = self.request.query_params.get("sort", "latest")

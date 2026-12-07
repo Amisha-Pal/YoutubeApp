@@ -222,6 +222,37 @@ def _delete_quietly(storage, name):
     except Exception:
         logger.exception("Failed to delete media file %s", name)
 
+def probe_display_size(video_path):
+    """Width and height as the video is displayed, i.e. after any rotation metadata is applied."""
+    probe = subprocess.run(
+        [
+            FFPROBE_PATH,
+            "-v", "error",
+            "-select_streams", "v:0",
+            # Full stream info: the side-data section name differs between FFprobe versions.
+            "-show_streams",
+            "-of", "json",
+            video_path,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+    streams = json.loads(probe.stdout).get("streams", [])
+    if not streams:
+        raise ValueError("Video stream not found.")
+
+    stream = streams[0]
+    width, height = int(stream["width"]), int(stream["height"])
+    rotation = stream.get("tags", {}).get("rotate")
+    for side_data in stream.get("side_data_list", []):
+        rotation = side_data.get("rotation", rotation)
+    if rotation is not None and abs(int(float(rotation))) % 180 == 90:
+        width, height = height, width
+    return width, height
+
+
 def _process_media(video, video_path):
     check_ffmpeg()
 
@@ -245,6 +276,7 @@ def _process_media(video, video_path):
         raise ValueError("Invalid video duration.")
 
     video.duration = math.ceil(duration_seconds)
+    video.width, video.height = probe_display_size(video_path)
     thumbnail_message = generate_video_thumbnail(video, video_path)
     quality_results = generate_video_qualities(video, video_path)
     return video.duration, thumbnail_message, quality_results
@@ -301,7 +333,7 @@ def process_uploaded_video(video_id):
         video.status = Video.Status.PUBLISHED
         if not Video.objects.filter(pk=video.pk).exists():
             raise Video.DoesNotExist(f"Video {video_id} was deleted during processing.")
-        video.save(update_fields=["duration", "status"])
+        video.save(update_fields=["duration", "width", "height", "status"])
 
         # Owner may have changed visibility while processing ran.
         video.refresh_from_db(
