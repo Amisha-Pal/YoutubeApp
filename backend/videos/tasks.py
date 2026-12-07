@@ -6,6 +6,7 @@ import posixpath
 import shutil
 import subprocess
 import tempfile
+
 from celery import shared_task
 from django.core.files import File
 
@@ -48,14 +49,10 @@ def check_ffmpeg():
     """Ensure FFmpeg and FFprobe executables are available."""
 
     if not os.path.isfile(FFMPEG_PATH) and not shutil.which(FFMPEG_PATH):
-        raise FileNotFoundError(
-            f"FFmpeg not found: {FFMPEG_PATH}"
-        )
+        raise FileNotFoundError(f"FFmpeg not found: {FFMPEG_PATH}")
 
     if not os.path.isfile(FFPROBE_PATH) and not shutil.which(FFPROBE_PATH):
-        raise FileNotFoundError(
-            f"FFprobe not found: {FFPROBE_PATH}"
-        )
+        raise FileNotFoundError(f"FFprobe not found: {FFPROBE_PATH}")
 
 
 # --------------------------------------------------
@@ -67,6 +64,11 @@ def test_celery_task():
     print("Celery background task executed successfully!")
     return "Celery is working!"
 
+
+# --------------------------------------------------
+# VIDEO THUMBNAIL
+# --------------------------------------------------
+
 def generate_video_thumbnail(video, video_path):
     """Generate a thumbnail from the uploaded video."""
 
@@ -76,7 +78,10 @@ def generate_video_thumbnail(video, video_path):
     timestamp = min(5, max(0, video.duration // 2))
 
     with tempfile.TemporaryDirectory() as work_dir:
-        thumbnail_path = os.path.join(work_dir, f"video_{video.id}.jpg")
+        thumbnail_path = os.path.join(
+            work_dir,
+            f"video_{video.id}.jpg",
+        )
 
         subprocess.run(
             [
@@ -98,7 +103,9 @@ def generate_video_thumbnail(video, video_path):
         )
 
         if not os.path.exists(thumbnail_path):
-            raise FileNotFoundError("Generated thumbnail was not created.")
+            raise FileNotFoundError(
+                "Generated thumbnail was not created."
+            )
 
         with open(thumbnail_path, "rb") as thumbnail_file:
             video.thumbnail.save(
@@ -108,8 +115,13 @@ def generate_video_thumbnail(video, video_path):
             )
 
     video.save(update_fields=["thumbnail"])
+
     return "Thumbnail generated successfully."
 
+
+# --------------------------------------------------
+# VIDEO QUALITY GENERATION
+# --------------------------------------------------
 
 def quality_storage_name(video, label):
     return posixpath.join(
@@ -121,7 +133,7 @@ def quality_storage_name(video, label):
 
 
 def generate_video_qualities(video, video_path):
-    """Generate multiple MP4 resolutions using FFmpeg and store them next to the original."""
+    """Generate multiple MP4 resolutions using FFmpeg."""
 
     probe = subprocess.run(
         [
@@ -153,20 +165,29 @@ def generate_video_qualities(video, video_path):
     ]
 
     storage = video.video_file.storage
+
     previous = {
         name
-        for name in map(storage_name_from_reference, (video.video_qualities or {}).values())
+        for name in map(
+            storage_name_from_reference,
+            (video.video_qualities or {}).values(),
+        )
         if name
     }
+
     generated = {}
 
     try:
         with tempfile.TemporaryDirectory() as work_dir:
             for label, target_height in quality_options:
+
                 if original_height < target_height:
                     continue
 
-                output_path = os.path.join(work_dir, f"{label}.mp4")
+                output_path = os.path.join(
+                    work_dir,
+                    f"{label}.mp4",
+                )
 
                 subprocess.run(
                     [
@@ -189,25 +210,36 @@ def generate_video_qualities(video, video_path):
                     timeout=3600,
                 )
 
-                # Never overwrites: if the name is taken, storage picks a free one.
+                # Never overwrite an existing storage object.
                 with open(output_path, "rb") as quality_file:
                     generated[label] = storage.save(
-                        quality_storage_name(video, label), File(quality_file)
+                        quality_storage_name(video, label),
+                        File(quality_file),
                     )
+
                 os.remove(output_path)
 
-        # Stores storage names; serializers turn them into (signed) URLs per request.
-        if not Video.objects.filter(pk=video.pk).update(video_qualities=generated):
-            raise Video.DoesNotExist(f"Video {video.pk} was deleted during processing.")
+        # Store storage names, not temporary URLs.
+        if not Video.objects.filter(pk=video.pk).update(
+            video_qualities=generated
+        ):
+            raise Video.DoesNotExist(
+                f"Video {video.pk} was deleted during processing."
+            )
+
     except Exception:
-        # Keep the previous renditions; remove only files this run uploaded.
+        # Remove only files uploaded during this failed run.
         for name in set(generated.values()) - previous:
             _delete_quietly(storage, name)
+
         raise
 
     video.video_qualities = generated
+
+    # Remove old renditions only if another video is not using them.
     own_directory = quality_directory(video) + "/"
     keep = names_used_by_other_videos(video)
+
     for name in previous - set(generated.values()) - keep:
         if name.startswith(own_directory):
             _delete_quietly(storage, name)
@@ -219,17 +251,28 @@ def _delete_quietly(storage, name):
     try:
         if storage.exists(name):
             storage.delete(name)
+
     except Exception:
-        logger.exception("Failed to delete media file %s", name)
+        logger.exception(
+            "Failed to delete media file %s",
+            name,
+        )
+
+
+# --------------------------------------------------
+# VIDEO DIMENSIONS
+# --------------------------------------------------
 
 def probe_display_size(video_path):
-    """Width and height as the video is displayed, i.e. after any rotation metadata is applied."""
+    """
+    Return width and height after applying rotation metadata.
+    """
+
     probe = subprocess.run(
         [
             FFPROBE_PATH,
             "-v", "error",
             "-select_streams", "v:0",
-            # Full stream info: the side-data section name differs between FFprobe versions.
             "-show_streams",
             "-of", "json",
             video_path,
@@ -239,19 +282,31 @@ def probe_display_size(video_path):
         check=True,
         timeout=60,
     )
+
     streams = json.loads(probe.stdout).get("streams", [])
+
     if not streams:
         raise ValueError("Video stream not found.")
 
     stream = streams[0]
-    width, height = int(stream["width"]), int(stream["height"])
+
+    width = int(stream["width"])
+    height = int(stream["height"])
+
     rotation = stream.get("tags", {}).get("rotate")
+
     for side_data in stream.get("side_data_list", []):
         rotation = side_data.get("rotation", rotation)
+
     if rotation is not None and abs(int(float(rotation))) % 180 == 90:
         width, height = height, width
+
     return width, height
 
+
+# --------------------------------------------------
+# MEDIA PROCESSING
+# --------------------------------------------------
 
 def _process_media(video, video_path):
     check_ffmpeg()
@@ -276,28 +331,56 @@ def _process_media(video, video_path):
         raise ValueError("Invalid video duration.")
 
     video.duration = math.ceil(duration_seconds)
+
     video.width, video.height = probe_display_size(video_path)
-    thumbnail_message = generate_video_thumbnail(video, video_path)
-    quality_results = generate_video_qualities(video, video_path)
+
+    thumbnail_message = generate_video_thumbnail(
+        video,
+        video_path,
+    )
+
+    quality_results = generate_video_qualities(
+        video,
+        video_path,
+    )
+
     return video.duration, thumbnail_message, quality_results
 
+
+# --------------------------------------------------
+# CLEANUP ORPHANED OUTPUTS
+# --------------------------------------------------
 
 def _delete_orphaned_outputs(video):
     try:
         keep = names_used_by_other_videos(video)
+
         delete_quality_files(video, keep)
-        # A new upload may already have reclaimed the freed thumbnail name.
+
+        # Do not delete a thumbnail used by another video.
         if video.thumbnail and video.thumbnail.name not in keep:
             video.thumbnail.delete(save=False)
-    except Exception:
-        logger.exception("Failed to clean up files for deleted video %s", video.pk)
 
+    except Exception:
+        logger.exception(
+            "Failed to clean up files for deleted video %s",
+            video.pk,
+        )
+
+
+# --------------------------------------------------
+# FAILURE HANDLING
+# --------------------------------------------------
 
 def _mark_failed(video, already_published):
     if not already_published:
         video.status = Video.Status.FAILED
         video.save(update_fields=["status"])
 
+
+# --------------------------------------------------
+# PROCESS UPLOADED VIDEO
+# --------------------------------------------------
 
 @shared_task
 def process_uploaded_video(video_id):
@@ -309,8 +392,11 @@ def process_uploaded_video(video_id):
         video = Video.objects.select_related("owner").get(
             id=video_id
         )
-        # Reprocessing a published video must never hide it: failures leave its status alone.
-        already_published = video.status == Video.Status.PUBLISHED
+
+        # Never hide an already published video on reprocessing failure.
+        already_published = (
+            video.status == Video.Status.PUBLISHED
+        )
 
         if not video.video_file:
             _mark_failed(video, already_published)
@@ -323,19 +409,30 @@ def process_uploaded_video(video_id):
             return "Video file does not exist on storage."
 
         with local_media_file(video.video_file) as video_path:
-            duration, thumbnail_message, quality_results = _process_media(
-                video, video_path
+            duration, thumbnail_message, quality_results = (
+                _process_media(video, video_path)
             )
 
         video.duration = duration
 
         # Publish only after successful processing.
         video.status = Video.Status.PUBLISHED
-        if not Video.objects.filter(pk=video.pk).exists():
-            raise Video.DoesNotExist(f"Video {video_id} was deleted during processing.")
-        video.save(update_fields=["duration", "width", "height", "status"])
 
-        # Owner may have changed visibility while processing ran.
+        if not Video.objects.filter(pk=video.pk).exists():
+            raise Video.DoesNotExist(
+                f"Video {video_id} was deleted during processing."
+            )
+
+        video.save(
+            update_fields=[
+                "duration",
+                "width",
+                "height",
+                "status",
+            ]
+        )
+
+        # Owner may have changed visibility during processing.
         video.refresh_from_db(
             fields=["visibility", "title"]
         )
@@ -391,7 +488,6 @@ def process_uploaded_video(video_id):
             ]
 
             if notifications:
-
                 Notification.objects.bulk_create(
                     notifications
                 )
@@ -408,15 +504,26 @@ def process_uploaded_video(video_id):
         )
 
     except Exception as error:
-        if video is not None and not Video.objects.filter(pk=video.pk).exists():
+
+        if (
+            video is not None
+            and not Video.objects.filter(pk=video.pk).exists()
+        ):
             _delete_orphaned_outputs(video)
-            return f"Video {video_id} was deleted during processing."
+
+            return (
+                f"Video {video_id} was deleted during processing."
+            )
+
         if isinstance(error, Video.DoesNotExist):
             return f"Video {video_id} does not exist."
 
-        logger.exception("Processing failed for video %s", video_id)
+        logger.exception(
+            "Processing failed for video %s",
+            video_id,
+        )
+
         if video is not None:
             _mark_failed(video, already_published)
 
         return f"Video processing failed: {str(error)}"
-        

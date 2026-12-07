@@ -92,24 +92,33 @@ def accessible_videos(user):
 
 
 def delete_video_files(video):
-    """Delete a video's original, renditions and thumbnail, skipping any file another video still uses."""
+    """Delete a video's files without removing files used by other videos."""
     try:
         keep = names_used_by_other_videos(video)
+
         if video.video_file:
             storage = video.video_file.storage
+
             for reference in (video.video_qualities or {}).values():
                 name = storage_name_from_reference(reference)
+
                 if name and name not in keep and storage.exists(name):
                     storage.delete(name)
+
             delete_quality_files(video, keep)
+
             if video.video_file.name not in keep:
                 video.video_file.delete(save=False)
+
         if video.thumbnail and video.thumbnail.name not in keep:
             video.thumbnail.delete(save=False)
+
     except Exception:
-        logger.exception("Failed to delete files for video %s", video.id)
-
-
+        logger.exception(
+            "Failed to delete files for video %s",
+            video.id,
+        )
+        
 class VideoDownloadView(APIView):
     """Return a short-lived URL that downloads the original upload as an attachment."""
 

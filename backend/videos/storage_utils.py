@@ -1,3 +1,4 @@
+
 """Helpers that let media code work with local disk and S3-compatible (Tigris) storage."""
 
 import os
@@ -25,22 +26,34 @@ def local_media_file(field_file):
     """Yield a filesystem path for a stored file, downloading it to a temp file if remote."""
     storage = field_file.storage
     path = storage_local_path(storage, field_file.name)
+
     if path:
         yield path
         return
 
     suffix = os.path.splitext(field_file.name)[1]
     fd, temp_path = tempfile.mkstemp(suffix=suffix)
+
     try:
         with os.fdopen(fd, "wb") as destination:
             bucket = getattr(storage, "bucket", None)
+
             if bucket is not None:
                 # Stream straight to disk; S3File would buffer the whole upload in memory.
-                bucket.download_fileobj(s3_key(storage, field_file.name), destination)
+                bucket.download_fileobj(
+                    s3_key(storage, field_file.name),
+                    destination,
+                )
             else:
                 with storage.open(field_file.name, "rb") as source:
-                    shutil.copyfileobj(source, destination, COPY_CHUNK_SIZE)
+                    shutil.copyfileobj(
+                        source,
+                        destination,
+                        COPY_CHUNK_SIZE,
+                    )
+
         yield temp_path
+
     finally:
         if os.path.exists(temp_path):
             os.remove(temp_path)
@@ -48,16 +61,25 @@ def local_media_file(field_file):
 
 def _storage_hosts():
     hosts = set()
+
     for value in (
         getattr(settings, "AWS_S3_CUSTOM_DOMAIN", ""),
-        urlparse(getattr(settings, "AWS_S3_ENDPOINT_URL", "") or "").netloc,
+        urlparse(
+            getattr(settings, "AWS_S3_ENDPOINT_URL", "") or ""
+        ).netloc,
     ):
         if value:
             hosts.add(value.lower())
-    endpoint_host = urlparse(getattr(settings, "AWS_S3_ENDPOINT_URL", "") or "").netloc
+
+    endpoint_host = urlparse(
+        getattr(settings, "AWS_S3_ENDPOINT_URL", "") or ""
+    ).netloc
+
     bucket = getattr(settings, "AWS_STORAGE_BUCKET_NAME", "")
+
     if endpoint_host and bucket:
         hosts.add(f"{bucket}.{endpoint_host}".lower())
+
     return hosts
 
 
@@ -68,79 +90,132 @@ def s3_key(storage, name):
 
 
 def quality_directory(video):
-    return posixpath.join(posixpath.dirname(video.video_file.name), "qualities", str(video.id))
+    return posixpath.join(
+        posixpath.dirname(video.video_file.name),
+        "qualities",
+        str(video.id),
+    )
 
 
 def names_used_by_other_videos(video):
-    """Storage names (originals, thumbnails, renditions) referenced by any other video row."""
+    """Storage names referenced by any other video row."""
     from .models import Video
 
     names = set()
-    rows = Video.objects.exclude(pk=video.pk).values_list("video_file", "thumbnail", "video_qualities")
+
+    rows = Video.objects.exclude(pk=video.pk).values_list(
+        "video_file",
+        "thumbnail",
+        "video_qualities",
+    )
+
     for video_file, thumbnail, qualities in rows:
-        names.update(name for name in (video_file, thumbnail) if name)
-        names.update(filter(None, map(storage_name_from_reference, (qualities or {}).values())))
+        names.update(
+            name for name in (video_file, thumbnail) if name
+        )
+
+        names.update(
+            filter(
+                None,
+                map(
+                    storage_name_from_reference,
+                    (qualities or {}).values(),
+                ),
+            )
+        )
+
     return names
 
 
 def delete_quality_files(video, keep=None):
-    """Delete a video's renditions file by file, including unrecorded ones, skipping any another video uses."""
+    """
+    Delete a video's renditions, including unrecorded ones.
+
+    Files referenced by another video are never deleted.
+    """
     storage = video.video_file.storage
+
     if keep is None:
         keep = names_used_by_other_videos(video)
+
     directory = quality_directory(video)
+
     try:
         _, files = storage.listdir(directory)
     except FileNotFoundError:
         return
+
     for filename in files:
         name = posixpath.join(directory, filename)
+
         if name not in keep:
             storage.delete(name)
+
     local_path = storage_local_path(storage, directory)
+
     if local_path:
         try:
-            os.rmdir(local_path)  # Only succeeds once the folder is empty.
+            os.rmdir(local_path)
         except OSError:
             pass
 
 
 def storage_name_from_reference(value):
-    """Turn a stored media reference (storage name, /media/ URL or bucket URL) into a storage name.
+    """
+    Convert a stored media reference into a storage name.
 
-    Returns None for URLs that do not point at our media storage.
+    Supports storage names, /media/ URLs and bucket URLs.
+    Returns None for URLs outside our media storage.
     """
     if not value or not isinstance(value, str):
         return None
 
-    media_url = settings.MEDIA_URL if settings.MEDIA_URL.startswith("/") else f"/{settings.MEDIA_URL}"
+    media_url = (
+        settings.MEDIA_URL
+        if settings.MEDIA_URL.startswith("/")
+        else f"/{settings.MEDIA_URL}"
+    )
+
     parsed = urlparse(value)
 
     if parsed.scheme in ("http", "https"):
         path = unquote(parsed.path)
         host = parsed.netloc.lower()
+
         if path.startswith(media_url) and host not in _storage_hosts():
             return path[len(media_url):]
+
         if host not in _storage_hosts():
             return None
+
         name = path.lstrip("/")
         bucket = getattr(settings, "AWS_STORAGE_BUCKET_NAME", "")
-        if bucket and not host.startswith(f"{bucket}.") and name.startswith(f"{bucket}/"):
+
+        if bucket and not host.startswith(f"{bucket}.") and name.startswith(
+            f"{bucket}/"
+        ):
             name = name[len(bucket) + 1:]
+
         location = getattr(settings, "AWS_LOCATION", "").strip("/")
+
         if location and name.startswith(f"{location}/"):
             name = name[len(location) + 1:]
+
         return name or None
 
     path = unquote(value)
+
     if path.startswith(media_url):
         return path[len(media_url):]
+
     return path.lstrip("/") or None
 
 
 def media_reference_url(value, storage=None):
     """Return a fresh (re-signed when needed) URL for a stored media reference."""
     name = storage_name_from_reference(value)
+
     if name is None:
         return value
+
     return (storage or default_storage).url(name)
