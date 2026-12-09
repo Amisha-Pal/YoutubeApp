@@ -660,4 +660,7 @@ def compress_uploaded_video(self, video_id):
         return _process_video(video_id, local_path=compressed)
     finally:
         remove_staging(video_id)
+        # Deleted after the claim but before processing reloaded the row.
+        if not Video.objects.filter(pk=video_id).exists():
+            _delete_quietly(storage, name)
 

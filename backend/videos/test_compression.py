@@ -480,6 +480,34 @@ class CompressTaskTests(TestCase):
         self.assertFalse(os.path.exists(staging_directory(video.id)))
         self.assertEqual(list(stored_files(os.path.join(settings.MEDIA_ROOT, "videos"))), [])
 
+    def test_video_deleted_after_claim_removes_compressed_copy(self):
+        video = self.staged_video(self.short)
+
+        def deleted_first(video_id, local_path=None):
+            Video.objects.filter(pk=video_id).delete()
+            return f"Video {video_id} does not exist."
+
+        with mock.patch.object(tasks, "_process_video", side_effect=deleted_first):
+            compress_uploaded_video.apply(args=[video.id])
+        self.assertEqual(list(stored_files(os.path.join(settings.MEDIA_ROOT, "videos"))), [])
+
+    def test_edit_during_processing_keeps_source(self):
+        video = self.staged_video(self.short)
+        compress_uploaded_video.apply(args=[video.id])
+        stale = Video.objects.get(pk=video.id)
+        Video.objects.filter(pk=video.id).update(video_file="")
+        stale.refresh_from_db()
+        Video.objects.filter(pk=video.id).update(video_file="videos/claimed.mp4")
+        from rest_framework.test import APIClient
+        client = APIClient()
+        client.force_authenticate(self.user)
+        with mock.patch("videos.views.VideoDetailView.get_object", return_value=stale):
+            response = client.patch(reverse("videos:video-detail", args=[video.id]), {"title": "Edited"}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        video.refresh_from_db()
+        self.assertEqual(video.title, "Edited")
+        self.assertEqual(video.video_file.name, "videos/claimed.mp4")
+
     def test_missing_staged_file_marks_failed(self):
         video = Video.objects.create(owner=self.user, title="Gone", status=Video.Status.PROCESSING)
         compress_uploaded_video.apply(args=[video.id])
