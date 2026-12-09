@@ -48,6 +48,7 @@ import shutil
 
 from django.contrib.auth import get_user_model
 from django.db.models import Count, Exists, OuterRef, Q, Subquery
+from django.db.models.functions import Coalesce
 from rest_framework.exceptions import ValidationError
 
 User = get_user_model()
@@ -81,15 +82,31 @@ def annotate_video_stats(queryset, user):
 
 def annotate_channel_stats(queryset, user):
     """Counts used by ChannelProfileSerializer, in one query instead of one per channel."""
-    queryset = queryset.annotate(
-        subscribers_total=Count("subscribers", distinct=True),
-        videos_total=Count(
-            "videos",
-            filter=Q(
-                videos__status=Video.Status.PUBLISHED,
-                videos__visibility=Video.Visibility.PUBLIC,
+    # Subqueries, not two Counts: joining subscribers and videos together
+    # would build subscribers x videos rows per channel.
+    def count_of(model_queryset, group_by):
+        return Coalesce(
+            Subquery(
+                model_queryset.order_by()
+                .values(group_by)
+                .annotate(total=Count("pk"))
+                .values("total")[:1]
             ),
-            distinct=True,
+            0,
+        )
+
+    queryset = queryset.annotate(
+        subscribers_total=count_of(
+            Subscription.objects.filter(channel=OuterRef("pk")),
+            "channel",
+        ),
+        videos_total=count_of(
+            Video.objects.filter(
+                owner=OuterRef("pk"),
+                status=Video.Status.PUBLISHED,
+                visibility=Video.Visibility.PUBLIC,
+            ),
+            "owner",
         ),
     )
     if user is not None and user.is_authenticated:
