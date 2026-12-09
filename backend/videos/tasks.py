@@ -310,15 +310,15 @@ DURATION_TOLERANCE = 0.05
 
 def probe_duration(video_path):
     """
-    Whole seconds of the picture track, falling back to the container.
+    Whole seconds of the longer of the picture and sound tracks, falling
+    back to the container. Playback lasts as long as the longer track.
     """
 
     probe = subprocess.run(
         [
             FFPROBE_PATH,
             "-v", "error",
-            "-select_streams", "v:0",
-            "-show_entries", "stream=duration:format=duration",
+            "-show_entries", "stream=codec_type,duration:format=duration",
             "-of", "json",
             video_path,
         ],
@@ -329,21 +329,27 @@ def probe_duration(video_path):
     )
 
     data = json.loads(probe.stdout or "{}")
-    candidates = [
-        stream.get("duration")
-        for stream in data.get("streams", [])
-    ] + [data.get("format", {}).get("duration")]
 
-    for value in candidates:
+    def seconds(value):
         try:
-            duration_seconds = float(value)
+            value = float(value)
         except (TypeError, ValueError):
-            continue
+            return None
+        return value if math.isfinite(value) and value > 0 else None
 
-        if math.isfinite(duration_seconds) and duration_seconds > 0:
-            return max(
-                1, math.ceil(duration_seconds - DURATION_TOLERANCE)
-            )
+    track_lengths = [
+        seconds(stream.get("duration"))
+        for stream in data.get("streams", [])
+        if stream.get("codec_type") in ("video", "audio")
+    ]
+    track_lengths = [length for length in track_lengths if length]
+    duration_seconds = (
+        max(track_lengths) if track_lengths
+        else seconds(data.get("format", {}).get("duration"))
+    )
+
+    if duration_seconds:
+        return max(1, math.ceil(duration_seconds - DURATION_TOLERANCE))
 
     raise ValueError("Invalid video duration.")
 
