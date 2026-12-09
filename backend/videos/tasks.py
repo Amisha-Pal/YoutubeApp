@@ -303,19 +303,23 @@ def probe_display_size(video_path):
     return width, height
 
 
-# --------------------------------------------------
-# MEDIA PROCESSING
-# --------------------------------------------------
+# Encoders pad audio by a few milliseconds (AAC priming), so a
+# 60.0 s clip can probe as 60.02 s. Ignore that much when rounding up.
+DURATION_TOLERANCE = 0.05
 
-def _process_media(video, video_path):
-    check_ffmpeg()
 
-    result = subprocess.run(
+def probe_duration(video_path):
+    """
+    Whole seconds of the picture track, falling back to the container.
+    """
+
+    probe = subprocess.run(
         [
             FFPROBE_PATH,
             "-v", "error",
-            "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1",
+            "-select_streams", "v:0",
+            "-show_entries", "stream=duration:format=duration",
+            "-of", "json",
             video_path,
         ],
         capture_output=True,
@@ -324,12 +328,34 @@ def _process_media(video, video_path):
         timeout=60,
     )
 
-    duration_seconds = float(result.stdout.strip())
+    data = json.loads(probe.stdout or "{}")
+    candidates = [
+        stream.get("duration")
+        for stream in data.get("streams", [])
+    ] + [data.get("format", {}).get("duration")]
 
-    if not math.isfinite(duration_seconds) or duration_seconds <= 0:
-        raise ValueError("Invalid video duration.")
+    for value in candidates:
+        try:
+            duration_seconds = float(value)
+        except (TypeError, ValueError):
+            continue
 
-    video.duration = math.ceil(duration_seconds)
+        if math.isfinite(duration_seconds) and duration_seconds > 0:
+            return max(
+                1, math.ceil(duration_seconds - DURATION_TOLERANCE)
+            )
+
+    raise ValueError("Invalid video duration.")
+
+
+# --------------------------------------------------
+# MEDIA PROCESSING
+# --------------------------------------------------
+
+def _process_media(video, video_path):
+    check_ffmpeg()
+
+    video.duration = probe_duration(video_path)
 
     video.width, video.height = probe_display_size(video_path)
 

@@ -14,7 +14,7 @@ from django.urls import reverse
 from rest_framework.test import APITestCase
 
 from .models import Video
-from .tasks import probe_display_size, process_uploaded_video
+from .tasks import probe_display_size, probe_duration, process_uploaded_video
 from .tests import make_video, results
 
 User = get_user_model()
@@ -187,3 +187,30 @@ class ShortsProcessingTests(APITestCase):
         self.assertIn("original file missing", out.getvalue())
         video.refresh_from_db()
         self.assertEqual(video.width, 0)
+
+
+class ProbeDurationTests(unittest.TestCase):
+    def fake_probe(self, data):
+        completed = subprocess.CompletedProcess([], 0, stdout=json.dumps(data), stderr="")
+        return mock.patch("videos.tasks.subprocess.run", return_value=completed)
+
+    def test_audio_padding_does_not_add_a_second(self):
+        with self.fake_probe({"streams": [{"duration": "60.000000"}], "format": {"duration": "60.023220"}}):
+            self.assertEqual(probe_duration("x.mp4"), 60)
+
+    def test_partial_seconds_round_up(self):
+        with self.fake_probe({"streams": [{"duration": "60.400000"}], "format": {"duration": "60.4"}}):
+            self.assertEqual(probe_duration("x.mp4"), 61)
+
+    def test_container_duration_when_track_has_none(self):
+        with self.fake_probe({"streams": [{}], "format": {"duration": "12.5"}}):
+            self.assertEqual(probe_duration("x.mkv"), 13)
+
+    def test_very_short_clip_is_one_second(self):
+        with self.fake_probe({"streams": [{"duration": "0.04"}], "format": {}}):
+            self.assertEqual(probe_duration("x.mp4"), 1)
+
+    def test_missing_duration_is_an_error(self):
+        with self.fake_probe({"streams": [{"duration": "N/A"}], "format": {}}):
+            with self.assertRaises(ValueError):
+                probe_duration("x.mp4")
