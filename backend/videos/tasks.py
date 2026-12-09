@@ -6,6 +6,7 @@ import posixpath
 import shutil
 import subprocess
 import tempfile
+import uuid
 
 from celery import shared_task
 from django.core.files import File
@@ -561,7 +562,8 @@ def _compressed_name(video, original_path):
     stem = os.path.splitext(os.path.basename(original_path))[0]
     title = "".join(c if c.isalnum() else "_" for c in video.title)[:50].strip("_")
     return video.video_file.field.generate_filename(
-        video, f"{title or stem}_{video.pk}.mp4"
+        # Unique per run, so a duplicate run never writes to the winner's key.
+        video, f"{title or stem}_{video.pk}_{uuid.uuid4().hex[:8]}.mp4"
     )
 
 
