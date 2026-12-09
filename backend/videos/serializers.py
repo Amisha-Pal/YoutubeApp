@@ -400,6 +400,8 @@ class ChannelProfileSerializer(serializers.ModelSerializer):
         return obj.subscribers.count()
 
     def get_videos_count(self, obj):
+        if hasattr(obj, "videos_total"):
+            return obj.videos_total
         return Video.objects.filter(
             owner=obj,
             status=Video.Status.PUBLISHED,
@@ -411,6 +413,9 @@ class ChannelProfileSerializer(serializers.ModelSerializer):
 
         if not request or not request.user.is_authenticated:
             return False
+
+        if hasattr(obj, "user_is_subscribed"):
+            return obj.user_is_subscribed
 
         return obj.subscribers.filter(
             subscriber=request.user

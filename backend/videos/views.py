@@ -47,7 +47,7 @@ import os
 import shutil
 
 from django.contrib.auth import get_user_model
-from django.db.models import Count, OuterRef, Q, Subquery
+from django.db.models import Count, Exists, OuterRef, Q, Subquery
 from rest_framework.exceptions import ValidationError
 
 User = get_user_model()
@@ -74,6 +74,30 @@ def annotate_video_stats(queryset, user):
                     video=OuterRef("pk"),
                     user=user,
                 ).values("reaction")[:1]
+            )
+        )
+    return queryset
+
+
+def annotate_channel_stats(queryset, user):
+    """Counts used by ChannelProfileSerializer, in one query instead of one per channel."""
+    queryset = queryset.annotate(
+        subscribers_total=Count("subscribers", distinct=True),
+        videos_total=Count(
+            "videos",
+            filter=Q(
+                videos__status=Video.Status.PUBLISHED,
+                videos__visibility=Video.Visibility.PUBLIC,
+            ),
+            distinct=True,
+        ),
+    )
+    if user is not None and user.is_authenticated:
+        queryset = queryset.annotate(
+            user_is_subscribed=Exists(
+                Subscription.objects.filter(
+                    channel=OuterRef("pk"), subscriber=user
+                )
             )
         )
     return queryset
@@ -403,16 +427,14 @@ class SubscribedChannelsView(generics.ListAPIView):
     pagination_class = None
 
     def get_queryset(self):
-        return (
+        return annotate_channel_stats(
             User.objects.filter(
                 id__in=Subscription.objects.filter(
                     subscriber=self.request.user
                 ).values("channel")
-            )
-            .select_related("channel_profile")
-            .annotate(subscribers_total=Count("subscribers", distinct=True))
-            .order_by("username")
-        )
+            ).select_related("channel_profile"),
+            self.request.user,
+        ).order_by("username")
 
 
 class VideoViewCountView(APIView):
@@ -639,10 +661,20 @@ class CommentDetailView(generics.RetrieveUpdateDestroyAPIView):
     lookup_url_kwarg = "comment_id"
 
     def get_queryset(self):
-        return Comment.objects.select_related(
+        queryset = Comment.objects.select_related(
             "user",
             "video",
         ).prefetch_related("reactions", "replies__user", "replies__reactions")
+
+        # Comments on private or unpublished videos stay hidden from others.
+        if self.request.method in permissions.SAFE_METHODS:
+            queryset = queryset.filter(
+                video__in=accessible_videos(self.request.user).filter(
+                    status=Video.Status.PUBLISHED
+                )
+            )
+
+        return queryset
 
 
 class CommentReactionView(APIView):
@@ -978,8 +1010,9 @@ class ChannelSearchView(generics.ListAPIView):
             "search", ""
         ).strip()
 
-        queryset = User.objects.select_related("channel_profile").annotate(
-            subscribers_total=Count("subscribers", distinct=True)
+        queryset = annotate_channel_stats(
+            User.objects.select_related("channel_profile"),
+            self.request.user,
         )
 
         if search_query:
@@ -1037,6 +1070,18 @@ class ChannelVideosView(generics.ListAPIView):
             queryset = queryset.order_by("-created_at")
         return annotate_video_stats(queryset, self.request.user)
 
+def visible_playlist_items(user):
+    """Playlist entries whose video the user may still open."""
+    return models.Prefetch(
+        "playlist_items",
+        queryset=PlaylistVideo.objects.filter(
+            video__in=accessible_videos(user).filter(
+                status=Video.Status.PUBLISHED
+            )
+        ).select_related("video__owner"),
+    )
+
+
 class PlaylistListCreateView(generics.ListCreateAPIView):
 
     serializer_class = PlaylistSerializer
@@ -1047,7 +1092,7 @@ class PlaylistListCreateView(generics.ListCreateAPIView):
         queryset = Playlist.objects.select_related(
             "owner"
         ).prefetch_related(
-            "playlist_items__video__owner"
+            visible_playlist_items(user)
         )
 
         owner_filter = self.request.query_params.get("owner", "").strip()
@@ -1089,7 +1134,7 @@ class PlaylistDetailView(generics.RetrieveUpdateDestroyAPIView):
         queryset = Playlist.objects.select_related(
             "owner"
         ).prefetch_related(
-            "playlist_items__video__owner"
+            visible_playlist_items(user)
         )
 
         # GET: Public playlists aur apni private playlists.
@@ -1257,6 +1302,18 @@ class PlaylistReorderView(APIView):
             existing_ids = {
                 item.video_id for item in playlist_videos
             }
+
+            # Entries whose video became private are not shown, so the
+            # client cannot send them; keep them after the visible ones.
+            hidden_ids = existing_ids - set(video_ids) - set(
+                accessible_videos(request.user)
+                .filter(status=Video.Status.PUBLISHED, id__in=existing_ids)
+                .values_list("id", flat=True)
+            )
+            video_ids = video_ids + [
+                item.video_id for item in playlist_videos
+                if item.video_id in hidden_ids
+            ]
 
             if set(video_ids) != existing_ids:
                 return Response(
