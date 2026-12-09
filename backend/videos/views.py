@@ -311,8 +311,15 @@ class VideoDetailView(generics.RetrieveUpdateDestroyAPIView):
     def perform_update(self, serializer):
         instance = serializer.instance
 
+        # The worker may have changed these since the row was loaded.
         instance.refresh_from_db(
-            fields=["status", "duration", "video_qualities"]
+            fields=[
+                "status",
+                "duration",
+                "video_qualities",
+                "video_file",
+                "processing_error",
+            ]
         )
 
         old_thumbnail = (
