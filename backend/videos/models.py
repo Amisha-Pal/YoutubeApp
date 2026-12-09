@@ -87,6 +87,8 @@ class Video(models.Model):
     width = models.PositiveIntegerField(default=0)
     height = models.PositiveIntegerField(default=0)
     views_count = models.PositiveBigIntegerField(default=0)
+    # Why processing failed, shown to the uploader.
+    processing_error = models.CharField(max_length=300, blank=True, default="")
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

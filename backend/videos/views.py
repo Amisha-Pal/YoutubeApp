@@ -9,6 +9,7 @@ from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from .storage_utils import (
     delete_quality_files,
     names_used_by_other_videos,
+    remove_staging,
     s3_key,
     storage_local_path,
     storage_name_from_reference,
@@ -91,8 +92,28 @@ def accessible_videos(user):
     return queryset
 
 
+def queue_compression(video):
+    from .tasks import compress_uploaded_video
+
+    try:
+        compress_uploaded_video.delay(video.id)
+    except Exception:
+        logger.exception("Could not queue compression for video %s", video.id)
+        remove_staging(video.id)
+        video.status = Video.Status.FAILED
+        video.processing_error = (
+            "Video processing is unavailable right now. Please upload the video again later."
+        )
+        Video.objects.filter(pk=video.pk).update(
+            status=video.status,
+            processing_error=video.processing_error,
+        )
+
+
 def delete_video_files(video):
     """Delete a video's files without removing files used by other videos."""
+    remove_staging(video.id)
+
     try:
         keep = names_used_by_other_videos(video)
 
@@ -264,11 +285,7 @@ class VideoListCreateView(generics.ListCreateAPIView):
         )
 
         # Celery task database transaction commit hone ke baad trigger hogi.
-        from .tasks import process_uploaded_video
-
-        transaction.on_commit(
-            lambda: process_uploaded_video.delay(video.id)
-        )
+        transaction.on_commit(lambda: queue_compression(video))
 
 class VideoDetailView(generics.RetrieveUpdateDestroyAPIView):
     serializer_class = VideoSerializer

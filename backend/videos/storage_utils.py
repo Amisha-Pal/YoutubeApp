@@ -219,3 +219,53 @@ def media_reference_url(value, storage=None):
         return value
 
     return (storage or default_storage).url(name)
+
+
+# --------------------------------------------------
+# UPLOAD STAGING (originals waiting for compression)
+# --------------------------------------------------
+
+def staging_directory(video_id):
+    return os.path.join(settings.UPLOAD_STAGING_ROOT, "videos", str(int(video_id)))
+
+
+def staged_original(video_id):
+    """Path of the staged original for a video, or None."""
+    directory = staging_directory(video_id)
+    try:
+        names = os.listdir(directory)
+    except FileNotFoundError:
+        return None
+    for name in names:
+        if name.startswith("original."):
+            return os.path.join(directory, name)
+    return None
+
+
+def stage_upload(video_id, uploaded_file, extension):
+    """
+    Keep an uploaded original on local disk for the worker.
+
+    Large uploads are already a temp file on the same disk, so this is a rename.
+    """
+    from django.core.files.move import file_move_safe
+
+    directory = staging_directory(video_id)
+    os.makedirs(directory, exist_ok=True)
+    destination = os.path.join(directory, f"original{extension}")
+
+    temporary_path = getattr(uploaded_file, "temporary_file_path", None)
+    if temporary_path:
+        # Not closed first: closing a NamedTemporaryFile deletes it. On Windows,
+        # file_move_safe falls back to copying the open file.
+        file_move_safe(temporary_path(), destination, allow_overwrite=True)
+    else:
+        with open(destination, "wb") as handle:
+            for chunk in uploaded_file.chunks():
+                handle.write(chunk)
+
+    return destination
+
+
+def remove_staging(video_id):
+    shutil.rmtree(staging_directory(video_id), ignore_errors=True)

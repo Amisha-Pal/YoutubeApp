@@ -4913,6 +4913,8 @@ a {
 .status-published { background: #0f3d22; color: #81e6a1; }
 .status-processing { background: #4a3500; color: #ffd27a; }
 .status-failed { background: #4d1414; color: #ff9b9b; }
+.upload-progress { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; font-size: 0.9rem; color: #aaa; }
+.upload-progress progress { width: 100%; height: 8px; accent-color: #ff0033; }
 .form-error { color: #ff8a80; }
 .settings-page { max-width: 760px; }
 .settings-card { border: 1px solid #303030; border-radius: 12px; padding: 16px 20px; margin-bottom: 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }

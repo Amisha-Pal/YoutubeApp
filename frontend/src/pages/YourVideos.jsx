@@ -8,6 +8,11 @@ import { formatVideo } from "../utils/format";
 import { isLoggedIn } from "../utils/auth";
 
 const PAGE_SIZE = 50;
+const STATUS_POLL_MS = 5000;
+const STAGE_LABELS = {
+  compressing: "Compressing",
+  processing: "Creating qualities",
+};
 const MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024;
 const THUMBNAIL_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const EDITABLE_CATEGORIES = categories.filter((item) => item !== "All");
@@ -115,6 +120,7 @@ export default function YourVideos() {
   const [editingId, setEditingId] = useState(null);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [pollTick, setPollTick] = useState(0);
 
   useEffect(() => {
     if (!isLoggedIn()) return undefined;
@@ -133,6 +139,45 @@ export default function YourVideos() {
       cancelled = true;
     };
   }, []);
+
+  const processingIds = videos
+    .filter((video) => video.status === "processing")
+    .map((video) => video.id)
+    .join(",");
+
+  // Refresh only videos still processing, and only while there are any.
+  useEffect(() => {
+    if (!processingIds) return undefined;
+    const ids = processingIds.split(",").map(Number);
+    const timer = setTimeout(async () => {
+      try {
+        const response = await axiosClient.get("videos/mine/", {
+          params: { status: "processing", page_size: PAGE_SIZE },
+        });
+        const stillProcessing = new Map(
+          (response.data.results || response.data).map((video) => [video.id, formatVideo(video)])
+        );
+        const finished = await Promise.all(
+          ids
+            .filter((id) => !stillProcessing.has(id))
+            .map((id) =>
+              axiosClient
+                .get(`videos/${id}/`)
+                .then((detail) => formatVideo(detail.data))
+                .catch(() => null)
+            )
+        );
+        const updates = new Map(stillProcessing);
+        finished.filter(Boolean).forEach((video) => updates.set(video.id, video));
+        setVideos((previous) => previous.map((video) => updates.get(video.id) || video));
+      } catch {
+        // Try again on the next tick.
+      } finally {
+        setPollTick((tick) => tick + 1);
+      }
+    }, STATUS_POLL_MS);
+    return () => clearTimeout(timer);
+  }, [processingIds, pollTick]);
 
   async function loadMore() {
     try {
@@ -213,10 +258,15 @@ export default function YourVideos() {
                         <>
                           <Link to={`/watch/${video.id}`} className="your-video-title">{video.title}</Link>
                           <p className="your-video-meta">
-                            <span className={`status-badge status-${video.status}`}>{video.status}</span>
+                            <span className={`status-badge status-${video.status}`}>
+                              {(video.status === "processing" && STAGE_LABELS[video.processingStage]) || video.status}
+                            </span>
                             <span className="status-badge">{video.visibility}</span>
                             {video.category} · {video.views} views · {video.uploaded}
                           </p>
+                          {video.status === "failed" && video.processingError && (
+                            <p className="form-error">{video.processingError}</p>
+                          )}
                           {video.description && <p className="your-video-description">{video.description}</p>}
                         </>
                       )}

@@ -13,6 +13,7 @@ export default function UploadModal({ isOpen, onClose }) {
   const [thumbnail, setThumbnail] = useState(null);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
+  const [progress, setProgress] = useState(0);
 
   const videoPreview = useMemo(
     () => (selectedFile ? URL.createObjectURL(selectedFile) : ""),
@@ -45,6 +46,7 @@ export default function UploadModal({ isOpen, onClose }) {
     setSelectedFile(null);
     setThumbnail(null);
     setMessage("");
+    setProgress(0);
   }
 
   function handleClose() {
@@ -118,15 +120,32 @@ export default function UploadModal({ isOpen, onClose }) {
     }
 
     setLoading(true);
+    setProgress(0);
 
     try {
-      await axiosClient.post(
+      const response = await axiosClient.post(
         API_ENDPOINTS.VIDEOS.UPLOAD,
-        formData
+        formData,
+        {
+          // No overall timeout: large files can take minutes to send.
+          timeout: 0,
+          onUploadProgress: (event) => {
+            if (event.total) {
+              setProgress(Math.round((event.loaded / event.total) * 100));
+            }
+          },
+        }
       );
 
+      if (response.data?.status === "failed") {
+        setMessage(
+          response.data.processing_error ||
+            "Video processing could not start. Please try again."
+        );
+        return;
+      }
 
-      alert("Video uploaded! It will appear in Your videos while it finishes processing.");
+      alert("Video uploaded! It is being compressed and will appear in Your videos when processing finishes.");
 
       resetForm();
       onClose();
@@ -343,6 +362,17 @@ export default function UploadModal({ isOpen, onClose }) {
             </div>
           )}
 
+          {loading && (
+            <div className="upload-progress" aria-live="polite">
+              <progress max="100" value={progress} aria-label="Upload progress" />
+              <span>
+                {progress < 100
+                  ? `Uploading... ${progress}%`
+                  : "Upload complete. Starting compression..."}
+              </span>
+            </div>
+          )}
+
           {message && (
             <p className="auth-message" role="alert">
               {message}
@@ -364,7 +394,7 @@ export default function UploadModal({ isOpen, onClose }) {
               className="upload-submit-button"
               disabled={loading}
             >
-              {loading ? "Uploading..." : "Upload video"}
+              {loading ? `Uploading ${progress}%` : "Upload video"}
             </button>
           </footer>
         </form>

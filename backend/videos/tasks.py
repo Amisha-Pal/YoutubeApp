@@ -9,7 +9,10 @@ import tempfile
 
 from celery import shared_task
 from django.core.files import File
+from django.db.models import Q
 
+from . import compression
+from .compression import CompressionError, compress_video
 from .models import (
     Video,
     Notification,
@@ -22,6 +25,9 @@ from .storage_utils import (
     local_media_file,
     names_used_by_other_videos,
     quality_directory,
+    remove_staging,
+    staged_original,
+    staging_directory,
     storage_name_from_reference,
 )
 
@@ -32,17 +38,9 @@ logger = logging.getLogger(__name__)
 # FFMPEG CONFIGURATION
 # --------------------------------------------------
 
-FFPROBE_PATH = (
-    os.getenv("FFPROBE_PATH")
-    or shutil.which("ffprobe")
-    or r"D:\FFmpeg-Windows\ffmpeg-9.0.2-essentials_build\bin\ffprobe.exe"
-)
-
-FFMPEG_PATH = (
-    os.getenv("FFMPEG_PATH")
-    or shutil.which("ffmpeg")
-    or r"D:\FFmpeg-Windows\ffmpeg-9.0.2-essentials_build\bin\ffmpeg.exe"
-)
+# Resolved from FFMPEG_PATH / FFPROBE_PATH, then PATH (see compression.py).
+FFPROBE_PATH = compression.FFPROBE_PATH
+FFMPEG_PATH = compression.FFMPEG_PATH
 
 
 def check_ffmpeg():
@@ -355,7 +353,11 @@ def _delete_orphaned_outputs(video):
     try:
         keep = names_used_by_other_videos(video)
 
-        delete_quality_files(video, keep)
+        if video.video_file:
+            delete_quality_files(video, keep)
+
+            if video.video_file.name not in keep:
+                _delete_quietly(video.video_file.storage, video.video_file.name)
 
         # Do not delete a thumbnail used by another video.
         if video.thumbnail and video.thumbnail.name not in keep:
@@ -372,10 +374,17 @@ def _delete_orphaned_outputs(video):
 # FAILURE HANDLING
 # --------------------------------------------------
 
-def _mark_failed(video, already_published):
+PROCESSING_FAILED_MESSAGE = "Creating the video qualities failed. Please upload the video again."
+
+
+def _mark_failed(video, already_published, error=PROCESSING_FAILED_MESSAGE):
     if not already_published:
         video.status = Video.Status.FAILED
-        video.save(update_fields=["status"])
+        video.processing_error = error[:300]
+        Video.objects.filter(pk=video.pk).update(
+            status=video.status,
+            processing_error=video.processing_error,
+        )
 
 
 # --------------------------------------------------
@@ -384,6 +393,11 @@ def _mark_failed(video, already_published):
 
 @shared_task
 def process_uploaded_video(video_id):
+    return _process_video(video_id)
+
+
+def _process_video(video_id, local_path=None):
+    """Thumbnail, metadata and renditions from the stored (compressed) source, then publish."""
 
     video = None
     already_published = False
@@ -399,24 +413,30 @@ def process_uploaded_video(video_id):
         )
 
         if not video.video_file:
-            _mark_failed(video, already_published)
+            _mark_failed(video, already_published, "The uploaded video file is missing.")
             return "Video file not found."
 
         storage = video.video_file.storage
 
         if not storage.exists(video.video_file.name):
-            _mark_failed(video, already_published)
+            _mark_failed(video, already_published, "The uploaded video file is missing.")
             return "Video file does not exist on storage."
 
-        with local_media_file(video.video_file) as video_path:
+        if local_path:
             duration, thumbnail_message, quality_results = (
-                _process_media(video, video_path)
+                _process_media(video, local_path)
             )
+        else:
+            with local_media_file(video.video_file) as video_path:
+                duration, thumbnail_message, quality_results = (
+                    _process_media(video, video_path)
+                )
 
         video.duration = duration
 
         # Publish only after successful processing.
         video.status = Video.Status.PUBLISHED
+        video.processing_error = ""
 
         if not Video.objects.filter(pk=video.pk).exists():
             raise Video.DoesNotExist(
@@ -429,6 +449,7 @@ def process_uploaded_video(video_id):
                 "width",
                 "height",
                 "status",
+                "processing_error",
             ]
         )
 
@@ -527,3 +548,114 @@ def process_uploaded_video(video_id):
             _mark_failed(video, already_published)
 
         return f"Video processing failed: {str(error)}"
+
+
+# --------------------------------------------------
+# COMPRESS UPLOADED ORIGINAL
+# --------------------------------------------------
+
+STORAGE_RETRY_LIMIT = 3
+
+
+def _compressed_name(video, original_path):
+    stem = os.path.splitext(os.path.basename(original_path))[0]
+    title = "".join(c if c.isalnum() else "_" for c in video.title)[:50].strip("_")
+    return video.video_file.field.generate_filename(
+        video, f"{title or stem}_{video.pk}.mp4"
+    )
+
+
+def _claim_source(video_id, name):
+    """Record the compressed source unless another run already did."""
+    return Video.objects.filter(
+        Q(video_file="") | Q(video_file__isnull=True),
+        pk=video_id,
+    ).update(video_file=name)
+
+
+@shared_task(bind=True, max_retries=STORAGE_RETRY_LIMIT)
+def compress_uploaded_video(self, video_id):
+    """
+    Compress the staged original, upload only the compressed MP4, then process it.
+
+    Safe to run twice or after a crash: the source is claimed with a conditional
+    update, and a run that finds the source already recorded only processes it.
+    """
+    try:
+        video = Video.objects.get(pk=video_id)
+    except Video.DoesNotExist:
+        remove_staging(video_id)
+        return f"Video {video_id} does not exist."
+
+    if video.video_file:
+        # Compression already finished (retry or crash during renditions).
+        remove_staging(video_id)
+        if video.status == Video.Status.PROCESSING:
+            return _process_video(video_id)
+        return f"Video {video_id} already processed."
+
+    if video.status != Video.Status.PROCESSING:
+        remove_staging(video_id)
+        return f"Video {video_id} is {video.status}; nothing to compress."
+
+    original = staged_original(video_id)
+    if not original:
+        _mark_failed(video, False, "The uploaded file is no longer on the server. Please upload it again.")
+        return f"Staged original for video {video_id} not found."
+
+    compressed = os.path.join(staging_directory(video_id), "compressed.mp4")
+
+    try:
+        if not os.path.isfile(compressed):
+            result = compress_video(original, compressed)
+            logger.info(
+                "Video %s compressed: %s -> %s bytes",
+                video_id, result.original_size, result.compressed_size,
+            )
+    except CompressionError as error:
+        logger.warning("Compression failed for video %s: %s", video_id, error)
+        _mark_failed(video, False, str(error))
+        remove_staging(video_id)
+        return f"Compression failed: {error}"
+    except FileNotFoundError:
+        # The staging folder was removed underneath us: video deleted, or another run finished.
+        if not Video.objects.filter(pk=video_id).exists():
+            return f"Video {video_id} was deleted during compression."
+        if self.request.retries < self.max_retries:
+            raise self.retry(countdown=10)
+        _mark_failed(video, False, "The uploaded file is no longer on the server. Please upload it again.")
+        remove_staging(video_id)
+        return "Staged files disappeared during compression."
+
+    storage = video.video_file.storage
+
+    try:
+        with open(compressed, "rb") as handle:
+            name = storage.save(_compressed_name(video, original), File(handle))
+    except Exception as error:
+        logger.exception("Uploading compressed video %s to storage failed", video_id)
+        if self.request.retries < self.max_retries:
+            raise self.retry(exc=error, countdown=30 * (2 ** self.request.retries))
+        _mark_failed(video, False, "The compressed video could not be saved to storage. Please try again.")
+        remove_staging(video_id)
+        return "Storage upload failed."
+
+    if not _claim_source(video_id, name):
+        # Deleted meanwhile, or a duplicate run recorded its own copy first.
+        _delete_quietly(storage, name)
+        if not Video.objects.filter(pk=video_id).exists():
+            remove_staging(video_id)
+            return f"Video {video_id} was deleted during compression."
+        return f"Video {video_id} was compressed by another run."
+
+    # The original is no longer needed once the compressed copy is recorded.
+    try:
+        os.remove(original)
+    except OSError:
+        pass
+
+    try:
+        return _process_video(video_id, local_path=compressed)
+    finally:
+        remove_staging(video_id)
+

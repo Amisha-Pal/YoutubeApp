@@ -50,6 +50,8 @@ export function formatVideo(video) {
     category: video.category,
     visibility: video.visibility,
     status: video.status,
+    processingStage: video.processing_stage || null,
+    processingError: video.processing_error || "",
     thumbnail: video.thumbnail || FALLBACK_THUMBNAIL,
     videoUrl: video.video_file,
     avatar: avatarFor(video.owner_username),
