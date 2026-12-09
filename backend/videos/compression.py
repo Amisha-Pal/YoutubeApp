@@ -69,8 +69,19 @@ def ensure_ffmpeg():
         raise CompressionError("Video processing is unavailable: FFmpeg is not installed on the server.")
 
 
+def _pick_stream(streams, kind):
+    """The track a player would choose: the one marked default, else the first. Cover art is never the picture."""
+    candidates = [
+        s for s in streams
+        if s.get("codec_type") == kind and not s.get("disposition", {}).get("attached_pic")
+    ]
+    return next((s for s in candidates if s.get("disposition", {}).get("default")), None) or (
+        candidates[0] if candidates else None
+    )
+
+
 def probe_video(path):
-    """Return the first video stream's display size and whether audio exists."""
+    """Return the chosen video track's display size and the tracks to keep."""
     try:
         result = subprocess.run(
             [FFPROBE_PATH, "-v", "error", "-show_streams", "-show_format", "-of", "json", path],
@@ -86,7 +97,8 @@ def probe_video(path):
         raise CompressionError("This file is not a valid video.") from exc
 
     streams = data.get("streams", [])
-    video = next((s for s in streams if s.get("codec_type") == "video"), None)
+    video = _pick_stream(streams, "video")
+    audio = _pick_stream(streams, "audio")
     if not video or not video.get("width") or not video.get("height"):
         raise CompressionError("This file does not contain a video stream.")
 
@@ -100,7 +112,9 @@ def probe_video(path):
     return {
         "width": width,
         "height": height,
-        "has_audio": any(s.get("codec_type") == "audio" for s in streams),
+        "has_audio": audio is not None,
+        "video_index": int(video.get("index", 0)),
+        "audio_index": int(audio["index"]) if audio is not None else None,
         "video_codec": video.get("codec_name"),
     }
 
@@ -114,14 +128,14 @@ def _scale_filter(max_side):
     return f"scale={width}:{height}"
 
 
-def build_command(input_path, output_path, crf, has_audio):
+def build_command(input_path, output_path, crf, video_index=0, audio_index=None):
     command = [
         FFMPEG_PATH,
         "-hide_banner",
         "-nostdin",
         "-y",
         "-i", input_path,
-        "-map", "0:v:0",
+        "-map", f"0:{int(video_index)}",
         "-vf", _scale_filter(settings.COMPRESSION_MAX_DIMENSION),
         "-c:v", "libx264",
         "-preset", settings.COMPRESSION_PRESET,
@@ -134,18 +148,18 @@ def build_command(input_path, output_path, crf, has_audio):
         "-sn",
         "-dn",
     ]
-    if has_audio:
-        command += ["-map", "0:a:0", "-c:a", "aac", "-b:a", settings.COMPRESSION_AUDIO_BITRATE, "-ac", "2"]
+    if audio_index is not None:
+        command += ["-map", f"0:{int(audio_index)}", "-c:a", "aac", "-b:a", settings.COMPRESSION_AUDIO_BITRATE, "-ac", "2"]
     else:
         command += ["-an"]
     command += ["-movflags", "+faststart", "-f", "mp4", output_path]
     return command
 
 
-def _encode(input_path, output_path, crf, has_audio):
+def _encode(input_path, output_path, crf, info):
     try:
         subprocess.run(
-            build_command(input_path, output_path, crf, has_audio),
+            build_command(input_path, output_path, crf, info["video_index"], info["audio_index"]),
             capture_output=True,
             text=True,
             check=True,
@@ -192,7 +206,7 @@ def compress_video(input_path, output_path):
     retry_part = None
 
     try:
-        _encode(input_path, part, crf, info["has_audio"])
+        _encode(input_path, part, crf, info)
         attempts = 1
         size = os.path.getsize(part)
 
@@ -203,7 +217,7 @@ def compress_video(input_path, output_path):
                 size, original_size, retry_crf,
             )
             retry_part = os.path.join(output_dir, f".{uuid.uuid4().hex}.part.mp4")
-            _encode(input_path, retry_part, retry_crf, info["has_audio"])
+            _encode(input_path, retry_part, retry_crf, info)
             attempts = 2
             if os.path.getsize(retry_part) < size:
                 os.replace(retry_part, part)

@@ -127,6 +127,39 @@ class CompressVideoTests(TestCase):
         self.assertEqual((stream(info, "video")["width"], stream(info, "video")["height"]), (360, 640))
         self.assertFalse(result.has_audio)
 
+    def test_multi_track_keeps_default_picture_and_soundtrack(self):
+        source = os.path.join(self.out_dir, "multi.mkv")
+        subprocess.run(
+            [FFMPEG, "-y", "-v", "error",
+             "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=2",
+             "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=2",
+             "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=22050:duration=2",
+             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+             "-map", "0", "-map", "1", "-map", "2", "-map", "3",
+             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac",
+             "-disposition:v:0", "0", "-disposition:v:1", "default",
+             "-disposition:a:0", "0", "-disposition:a:1", "default",
+             source],
+            check=True, capture_output=True,
+        )
+        compress_video(source, self.output)
+        info = probe(self.output)
+        self.assertEqual([s["codec_type"] for s in info["streams"]], ["video", "audio"])
+        video, audio = stream(info, "video"), stream(info, "audio")
+        self.assertEqual((video["width"], video["height"]), (640, 360))
+        self.assertEqual(audio["sample_rate"], "48000")
+
+    def test_first_tracks_used_when_none_is_default(self):
+        streams = [
+            {"index": 0, "codec_type": "video", "disposition": {"default": 0, "attached_pic": 1}},
+            {"index": 1, "codec_type": "audio", "disposition": {"default": 0}},
+            {"index": 2, "codec_type": "video", "disposition": {"default": 0}},
+            {"index": 3, "codec_type": "video", "disposition": {"default": 0}},
+        ]
+        self.assertEqual(compression._pick_stream(streams, "video")["index"], 2)
+        self.assertEqual(compression._pick_stream(streams, "audio")["index"], 1)
+        self.assertIsNone(compression._pick_stream(streams, "subtitle"))
+
     def test_rotation_is_applied_to_pixels(self):
         compress_video(self.rotated, self.output)
         video = stream(probe(self.output), "video")
@@ -376,6 +409,15 @@ class CompressTaskTests(TestCase):
         self.assertEqual(stream(probe(source_path), "video")["codec_name"], "h264")
         self.assertFalse(any(sha(p) == original_hash for p in stored_files(settings.MEDIA_ROOT)))
         self.assertFalse(os.path.exists(staging_directory(video.id)))
+
+    def test_sixty_second_vertical_clip_with_audio_is_a_short(self):
+        source = make_clip(os.path.join(self.fixtures, "sixty.mp4"), size="180x320", seconds=60)
+        video = self.staged_video(source)
+        compress_uploaded_video.apply(args=[video.id])
+        video.refresh_from_db()
+        self.assertEqual(video.status, Video.Status.PUBLISHED, video.processing_error)
+        self.assertEqual(video.duration, 60)
+        self.assertTrue(video.is_short)
 
     def test_short_stays_vertical(self):
         video = self.staged_video(self.short, "Short")
