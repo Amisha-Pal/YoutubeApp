@@ -95,6 +95,13 @@ class Video(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            # Public feeds: status + visibility, newest first.
+            models.Index(
+                fields=["status", "visibility", "-created_at"],
+                name="video_feed_idx",
+            ),
+        ]
 
     def __str__(self):
         return self.title
@@ -285,6 +292,12 @@ class Notification(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(
+                fields=["recipient", "-created_at"],
+                name="notification_inbox_idx",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.recipient} - {self.message}"
