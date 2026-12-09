@@ -153,3 +153,36 @@ class ResumeProcessingTests(BaseTestCase):
         out = StringIO()
         call_command("resume_processing", stdout=out)
         self.assertIn("No videos", out.getvalue())
+
+
+class PublishOnceTests(BaseTestCase):
+    def setUp(self):
+        super().setUp()
+        Subscription.objects.create(subscriber=self.viewer, channel=self.owner)
+
+    def run_processing(self, other_run_publishes=False):
+        from .models import Notification
+        from .tasks import _process_video
+
+        def fake_media(video, path):
+            video.width, video.height = 1920, 1080
+            if other_run_publishes:
+                Video.objects.filter(pk=video.pk).update(status=Video.Status.PUBLISHED)
+            return 30, "Thumbnail generated successfully.", {"360p": "x"}
+
+        with mock.patch("videos.tasks._process_media", side_effect=fake_media), \
+                mock.patch("videos.tasks.send_notification_to_user"):
+            message = _process_video(self.processing.id, local_path="unused.mp4")
+        return message, Notification.objects.filter(video=self.processing).count()
+
+    def test_publishes_and_notifies_once(self):
+        message, notified = self.run_processing()
+        self.assertIn("processed successfully", message)
+        self.assertEqual(notified, 1)
+        self.processing.refresh_from_db()
+        self.assertEqual((self.processing.status, self.processing.duration, self.processing.width), (Video.Status.PUBLISHED, 30, 1920))
+
+    def test_second_run_does_not_notify_again(self):
+        message, notified = self.run_processing(other_run_publishes=True)
+        self.assertIn("already published", message)
+        self.assertEqual(notified, 0)

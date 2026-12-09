@@ -11,6 +11,7 @@ import uuid
 from celery import shared_task
 from django.core.files import File
 from django.db.models import Q
+from django.utils import timezone
 
 from . import compression
 from .compression import CompressionError, compress_video
@@ -471,20 +472,27 @@ def _process_video(video_id, local_path=None):
         video.status = Video.Status.PUBLISHED
         video.processing_error = ""
 
-        if not Video.objects.filter(pk=video.pk).exists():
-            raise Video.DoesNotExist(
-                f"Video {video_id} was deleted during processing."
-            )
-
-        video.save(
-            update_fields=[
-                "duration",
-                "width",
-                "height",
-                "status",
-                "processing_error",
-            ]
+        # Publish only if no other run (e.g. a redelivered task next to one
+        # queued by resume_processing) did it first, so subscribers are
+        # notified once.
+        published = Video.objects.filter(pk=video.pk)
+        if not already_published:
+            published = published.exclude(status=Video.Status.PUBLISHED)
+        updated = published.update(
+            duration=video.duration,
+            width=video.width,
+            height=video.height,
+            status=video.status,
+            processing_error=video.processing_error,
+            updated_at=timezone.now(),
         )
+
+        if not updated:
+            if not Video.objects.filter(pk=video.pk).exists():
+                raise Video.DoesNotExist(
+                    f"Video {video_id} was deleted during processing."
+                )
+            return f"Video {video_id} was already published by another run."
 
         # Owner may have changed visibility during processing.
         video.refresh_from_db(
