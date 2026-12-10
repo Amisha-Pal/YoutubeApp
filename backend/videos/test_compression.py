@@ -550,6 +550,23 @@ class CompressTaskTests(TestCase):
         self.assertEqual(video.title, "Edited")
         self.assertEqual(video.video_file.name, "videos/claimed.mp4")
 
+    def test_edit_during_processing_keeps_worker_thumbnail_and_size(self):
+        video = Video.objects.create(owner=self.user, title="Old", status=Video.Status.PROCESSING)
+        stale = Video.objects.get(pk=video.id)
+        Video.objects.filter(pk=video.id).update(
+            thumbnail="thumbnails/video_auto.jpg", width=1080, height=1920, duration=30,
+        )
+        from rest_framework.test import APIClient
+        client = APIClient()
+        client.force_authenticate(self.user)
+        with mock.patch("videos.views.VideoDetailView.get_object", return_value=stale):
+            response = client.patch(reverse("videos:video-detail", args=[video.id]), {"title": "New title"}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        video.refresh_from_db()
+        self.assertEqual(video.title, "New title")
+        self.assertEqual(video.thumbnail.name, "thumbnails/video_auto.jpg")
+        self.assertEqual((video.width, video.height, video.duration), (1080, 1920, 30))
+
     def test_missing_staged_file_marks_failed(self):
         video = Video.objects.create(owner=self.user, title="Gone", status=Video.Status.PROCESSING)
         compress_uploaded_video.apply(args=[video.id])

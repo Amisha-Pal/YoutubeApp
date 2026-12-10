@@ -357,6 +357,9 @@ class VideoDetailView(generics.RetrieveUpdateDestroyAPIView):
             fields=[
                 "status",
                 "duration",
+                "width",
+                "height",
+                "thumbnail",
                 "video_qualities",
                 "video_file",
                 "processing_error",
