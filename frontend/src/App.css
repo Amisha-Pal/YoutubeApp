@@ -5006,13 +5006,13 @@ a {
 @media (max-width: 760px) {
   .navbar { gap: 8px; padding: 0 8px; }
   .mic-button, .youtube-logo-text { display: none; }
-  .notification-button { display: inline-flex; }
+  .notification-button, .create-button { display: inline-flex; }
   .navbar-right { display: flex; gap: 2px; }
 }
 @media (max-width: 460px) {
   .navbar-right { display: flex; }
   .navbar-left .menu-button { padding: 6px; }
-  .create-button { display: none; }
+  .create-button { padding: 0 8px; }
   .search-button { width: 44px; min-width: 44px; }
 }
 

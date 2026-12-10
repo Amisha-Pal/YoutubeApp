@@ -549,6 +549,7 @@ export default function Navbar({
         <button
           className="icon-button create-button"
           type="button"
+          aria-label="Create"
           onClick={() => {
             if (!isLoggedIn()) {
               setAuthOpen(true);
