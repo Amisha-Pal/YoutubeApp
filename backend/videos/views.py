@@ -9,6 +9,7 @@ from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from .storage_utils import (
     delete_quality_files,
     names_used_by_other_videos,
+    remove_staging,
     s3_key,
     storage_local_path,
     storage_name_from_reference,
@@ -46,7 +47,8 @@ import os
 import shutil
 
 from django.contrib.auth import get_user_model
-from django.db.models import Count, OuterRef, Q, Subquery
+from django.db.models import Count, Exists, OuterRef, Q, Subquery
+from django.db.models.functions import Coalesce
 from rest_framework.exceptions import ValidationError
 
 User = get_user_model()
@@ -78,6 +80,46 @@ def annotate_video_stats(queryset, user):
     return queryset
 
 
+def annotate_channel_stats(queryset, user):
+    """Counts used by ChannelProfileSerializer, in one query instead of one per channel."""
+    # Subqueries, not two Counts: joining subscribers and videos together
+    # would build subscribers x videos rows per channel.
+    def count_of(model_queryset, group_by):
+        return Coalesce(
+            Subquery(
+                model_queryset.order_by()
+                .values(group_by)
+                .annotate(total=Count("pk"))
+                .values("total")[:1]
+            ),
+            0,
+        )
+
+    queryset = queryset.annotate(
+        subscribers_total=count_of(
+            Subscription.objects.filter(channel=OuterRef("pk")),
+            "channel",
+        ),
+        videos_total=count_of(
+            Video.objects.filter(
+                owner=OuterRef("pk"),
+                status=Video.Status.PUBLISHED,
+                visibility=Video.Visibility.PUBLIC,
+            ),
+            "owner",
+        ),
+    )
+    if user is not None and user.is_authenticated:
+        queryset = queryset.annotate(
+            user_is_subscribed=Exists(
+                Subscription.objects.filter(
+                    channel=OuterRef("pk"), subscriber=user
+                )
+            )
+        )
+    return queryset
+
+
 def accessible_videos(user):
     """Videos a user may open directly: public/unlisted, or any of their own."""
     queryset = Video.objects.filter(
@@ -91,8 +133,28 @@ def accessible_videos(user):
     return queryset
 
 
+def queue_compression(video):
+    from .tasks import compress_uploaded_video
+
+    try:
+        compress_uploaded_video.delay(video.id)
+    except Exception:
+        logger.exception("Could not queue compression for video %s", video.id)
+        remove_staging(video.id)
+        video.status = Video.Status.FAILED
+        video.processing_error = (
+            "Video processing is unavailable right now. Please upload the video again later."
+        )
+        Video.objects.filter(pk=video.pk).update(
+            status=video.status,
+            processing_error=video.processing_error,
+        )
+
+
 def delete_video_files(video):
     """Delete a video's files without removing files used by other videos."""
+    remove_staging(video.id)
+
     try:
         keep = names_used_by_other_videos(video)
 
@@ -264,11 +326,7 @@ class VideoListCreateView(generics.ListCreateAPIView):
         )
 
         # Celery task database transaction commit hone ke baad trigger hogi.
-        from .tasks import process_uploaded_video
-
-        transaction.on_commit(
-            lambda: process_uploaded_video.delay(video.id)
-        )
+        transaction.on_commit(lambda: queue_compression(video))
 
 class VideoDetailView(generics.RetrieveUpdateDestroyAPIView):
     serializer_class = VideoSerializer
@@ -294,8 +352,18 @@ class VideoDetailView(generics.RetrieveUpdateDestroyAPIView):
     def perform_update(self, serializer):
         instance = serializer.instance
 
+        # The worker may have changed these since the row was loaded.
         instance.refresh_from_db(
-            fields=["status", "duration", "video_qualities"]
+            fields=[
+                "status",
+                "duration",
+                "width",
+                "height",
+                "thumbnail",
+                "video_qualities",
+                "video_file",
+                "processing_error",
+            ]
         )
 
         old_thumbnail = (
@@ -379,16 +447,14 @@ class SubscribedChannelsView(generics.ListAPIView):
     pagination_class = None
 
     def get_queryset(self):
-        return (
+        return annotate_channel_stats(
             User.objects.filter(
                 id__in=Subscription.objects.filter(
                     subscriber=self.request.user
                 ).values("channel")
-            )
-            .select_related("channel_profile")
-            .annotate(subscribers_total=Count("subscribers", distinct=True))
-            .order_by("username")
-        )
+            ).select_related("channel_profile"),
+            self.request.user,
+        ).order_by("username")
 
 
 class VideoViewCountView(APIView):
@@ -615,10 +681,20 @@ class CommentDetailView(generics.RetrieveUpdateDestroyAPIView):
     lookup_url_kwarg = "comment_id"
 
     def get_queryset(self):
-        return Comment.objects.select_related(
+        queryset = Comment.objects.select_related(
             "user",
             "video",
         ).prefetch_related("reactions", "replies__user", "replies__reactions")
+
+        # Comments on private or unpublished videos stay hidden from others.
+        if self.request.method in permissions.SAFE_METHODS:
+            queryset = queryset.filter(
+                video__in=accessible_videos(self.request.user).filter(
+                    status=Video.Status.PUBLISHED
+                )
+            )
+
+        return queryset
 
 
 class CommentReactionView(APIView):
@@ -954,8 +1030,9 @@ class ChannelSearchView(generics.ListAPIView):
             "search", ""
         ).strip()
 
-        queryset = User.objects.select_related("channel_profile").annotate(
-            subscribers_total=Count("subscribers", distinct=True)
+        queryset = annotate_channel_stats(
+            User.objects.select_related("channel_profile"),
+            self.request.user,
         )
 
         if search_query:
@@ -1013,6 +1090,18 @@ class ChannelVideosView(generics.ListAPIView):
             queryset = queryset.order_by("-created_at")
         return annotate_video_stats(queryset, self.request.user)
 
+def visible_playlist_items(user):
+    """Playlist entries whose video the user may still open."""
+    return models.Prefetch(
+        "playlist_items",
+        queryset=PlaylistVideo.objects.filter(
+            video__in=accessible_videos(user).filter(
+                status=Video.Status.PUBLISHED
+            )
+        ).select_related("video__owner"),
+    )
+
+
 class PlaylistListCreateView(generics.ListCreateAPIView):
 
     serializer_class = PlaylistSerializer
@@ -1023,7 +1112,7 @@ class PlaylistListCreateView(generics.ListCreateAPIView):
         queryset = Playlist.objects.select_related(
             "owner"
         ).prefetch_related(
-            "playlist_items__video__owner"
+            visible_playlist_items(user)
         )
 
         owner_filter = self.request.query_params.get("owner", "").strip()
@@ -1065,7 +1154,7 @@ class PlaylistDetailView(generics.RetrieveUpdateDestroyAPIView):
         queryset = Playlist.objects.select_related(
             "owner"
         ).prefetch_related(
-            "playlist_items__video__owner"
+            visible_playlist_items(user)
         )
 
         # GET: Public playlists aur apni private playlists.
@@ -1233,6 +1322,18 @@ class PlaylistReorderView(APIView):
             existing_ids = {
                 item.video_id for item in playlist_videos
             }
+
+            # Entries whose video became private are not shown, so the
+            # client cannot send them; keep them after the visible ones.
+            hidden_ids = existing_ids - set(video_ids) - set(
+                accessible_videos(request.user)
+                .filter(status=Video.Status.PUBLISHED, id__in=existing_ids)
+                .values_list("id", flat=True)
+            )
+            video_ids = video_ids + [
+                item.video_id for item in playlist_videos
+                if item.video_id in hidden_ids
+            ]
 
             if set(video_ids) != existing_ids:
                 return Response(

@@ -1,6 +1,9 @@
 from pathlib import Path
+import logging
+
 from rest_framework import serializers
-from .storage_utils import media_reference_url
+from rest_framework.exceptions import APIException
+from .storage_utils import media_reference_url, remove_staging, stage_upload
 from .models import (
     Video,
     VideoReaction,
@@ -13,6 +16,15 @@ from .models import (
 )
 from django.core.files.storage import default_storage
 
+logger = logging.getLogger(__name__)
+
+
+class UploadStorageUnavailable(APIException):
+    status_code = 503
+    default_detail = "The server could not store the upload. Please try again later."
+    default_code = "upload_storage_unavailable"
+
+
 class VideoSerializer(serializers.ModelSerializer):
 
     owner_username = serializers.ReadOnlyField(source="owner.username")
@@ -22,6 +34,7 @@ class VideoSerializer(serializers.ModelSerializer):
     user_reaction = serializers.SerializerMethodField()
     video_qualities = serializers.SerializerMethodField()
     is_short = serializers.BooleanField(read_only=True)
+    processing_stage = serializers.SerializerMethodField()
 
     video_file = serializers.FileField(
         required=True,
@@ -69,6 +82,8 @@ class VideoSerializer(serializers.ModelSerializer):
             "width",
             "height",
             "is_short",
+            "processing_stage",
+            "processing_error",
             "views_count",
             "created_at",
             "updated_at",
@@ -85,6 +100,7 @@ class VideoSerializer(serializers.ModelSerializer):
             "duration",
             "width",
             "height",
+            "processing_error",
             "views_count",
             "created_at",
             "updated_at",
@@ -142,6 +158,28 @@ class VideoSerializer(serializers.ModelSerializer):
             )
 
         return value
+
+    def create(self, validated_data):
+        # The original stays on local disk; only the worker's compressed copy reaches storage.
+        upload = validated_data.pop("video_file")
+        video = super().create(validated_data)
+
+        try:
+            stage_upload(video.pk, upload, Path(upload.name).suffix.lower())
+        except OSError as exc:
+            logger.exception("Could not stage upload for video %s", video.pk)
+            remove_staging(video.pk)
+            if video.thumbnail:
+                video.thumbnail.delete(save=False)
+            video.delete()
+            raise UploadStorageUnavailable() from exc
+
+        return video
+
+    def get_processing_stage(self, obj):
+        if obj.status != Video.Status.PROCESSING:
+            return None
+        return "processing" if obj.video_file else "compressing"
 
     def get_fields(self):
         fields = super().get_fields()
@@ -362,6 +400,8 @@ class ChannelProfileSerializer(serializers.ModelSerializer):
         return obj.subscribers.count()
 
     def get_videos_count(self, obj):
+        if hasattr(obj, "videos_total"):
+            return obj.videos_total
         return Video.objects.filter(
             owner=obj,
             status=Video.Status.PUBLISHED,
@@ -373,6 +413,9 @@ class ChannelProfileSerializer(serializers.ModelSerializer):
 
         if not request or not request.user.is_authenticated:
             return False
+
+        if hasattr(obj, "user_is_subscribed"):
+            return obj.user_is_subscribed
 
         return obj.subscribers.filter(
             subscriber=request.user

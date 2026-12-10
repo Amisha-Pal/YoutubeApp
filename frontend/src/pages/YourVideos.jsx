@@ -1,13 +1,19 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Clapperboard, Pencil, Trash2 } from "lucide-react";
 import PageLayout from "../components/PageLayout";
+import { VIDEO_UPLOADED_EVENT } from "../components/UploadModal";
 import axiosClient from "../api/axiosClient";
 import { categories } from "../features/videos/videoData";
 import { formatVideo } from "../utils/format";
 import { isLoggedIn } from "../utils/auth";
 
 const PAGE_SIZE = 50;
+const STATUS_POLL_MS = 5000;
+const STAGE_LABELS = {
+  compressing: "Compressing",
+  processing: "Creating qualities",
+};
 const MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024;
 const THUMBNAIL_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const EDITABLE_CATEGORIES = categories.filter((item) => item !== "All");
@@ -115,6 +121,10 @@ export default function YourVideos() {
   const [editingId, setEditingId] = useState(null);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [pollTick, setPollTick] = useState(0);
+  // When each video was last saved here, so a status poll sent before the
+  // save cannot bring back the old title.
+  const savedAt = useRef(new Map());
 
   useEffect(() => {
     if (!isLoggedIn()) return undefined;
@@ -133,6 +143,79 @@ export default function YourVideos() {
       cancelled = true;
     };
   }, []);
+
+  // Show uploads made from the Create button while this page is open.
+  useEffect(() => {
+    const handleUploaded = (event) => {
+      const uploaded = formatVideo(event.detail);
+      setVideos((current) =>
+        current.some((video) => video.id === uploaded.id)
+          ? current
+          : [uploaded, ...current]
+      );
+    };
+    window.addEventListener(VIDEO_UPLOADED_EVENT, handleUploaded);
+    return () => window.removeEventListener(VIDEO_UPLOADED_EVENT, handleUploaded);
+  }, []);
+
+  const processingIds = videos
+    .filter((video) => video.status === "processing")
+    .map((video) => video.id)
+    .join(",");
+
+  // Refresh only videos still processing, and only while there are any.
+  useEffect(() => {
+    if (!processingIds) return undefined;
+    const ids = processingIds.split(",").map(Number);
+    const timer = setTimeout(async () => {
+      const startedAt = Date.now();
+      try {
+        const response = await axiosClient.get("videos/mine/", {
+          params: { status: "processing", page_size: PAGE_SIZE },
+        });
+        const stillProcessing = new Map(
+          (response.data.results || response.data).map((video) => [video.id, formatVideo(video)])
+        );
+        const finished = await Promise.all(
+          ids
+            .filter((id) => !stillProcessing.has(id))
+            .map((id) =>
+              axiosClient
+                .get(`videos/${id}/`)
+                .then((detail) => formatVideo(detail.data))
+                .catch(() => null)
+            )
+        );
+        const updates = new Map(stillProcessing);
+        finished.filter(Boolean).forEach((video) => updates.set(video.id, video));
+        setVideos((previous) =>
+          previous.map((video) => {
+            const update = updates.get(video.id);
+            if (!update) return video;
+            if ((savedAt.current.get(video.id) || 0) >= startedAt) {
+              // Keep the saved edits; take only the processing progress.
+              return {
+                ...video,
+                status: update.status,
+                processingStage: update.processingStage,
+                processingError: update.processingError,
+                duration: update.duration,
+                isShort: update.isShort,
+                videoUrl: update.videoUrl,
+                thumbnail: update.thumbnail,
+              };
+            }
+            return update;
+          })
+        );
+      } catch {
+        // Try again on the next tick.
+      } finally {
+        setPollTick((tick) => tick + 1);
+      }
+    }, STATUS_POLL_MS);
+    return () => clearTimeout(timer);
+  }, [processingIds, pollTick]);
 
   async function loadMore() {
     try {
@@ -203,6 +286,7 @@ export default function YourVideos() {
                           video={video}
                           onCancel={() => setEditingId(null)}
                           onSaved={(updated) => {
+                            savedAt.current.set(updated.id, Date.now());
                             setVideos((previous) =>
                               previous.map((item) => (item.id === updated.id ? updated : item))
                             );
@@ -213,10 +297,15 @@ export default function YourVideos() {
                         <>
                           <Link to={`/watch/${video.id}`} className="your-video-title">{video.title}</Link>
                           <p className="your-video-meta">
-                            <span className={`status-badge status-${video.status}`}>{video.status}</span>
+                            <span className={`status-badge status-${video.status}`}>
+                              {(video.status === "processing" && STAGE_LABELS[video.processingStage]) || video.status}
+                            </span>
                             <span className="status-badge">{video.visibility}</span>
                             {video.category} · {video.views} views · {video.uploaded}
                           </p>
+                          {video.status === "failed" && video.processingError && (
+                            <p className="form-error">{video.processingError}</p>
+                          )}
                           {video.description && <p className="your-video-description">{video.description}</p>}
                         </>
                       )}

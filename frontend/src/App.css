@@ -4913,6 +4913,8 @@ a {
 .status-published { background: #0f3d22; color: #81e6a1; }
 .status-processing { background: #4a3500; color: #ffd27a; }
 .status-failed { background: #4d1414; color: #ff9b9b; }
+.upload-progress { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; font-size: 0.9rem; color: #aaa; }
+.upload-progress progress { width: 100%; height: 8px; accent-color: #ff0033; }
 .form-error { color: #ff8a80; }
 .settings-page { max-width: 760px; }
 .settings-card { border: 1px solid #303030; border-radius: 12px; padding: 16px 20px; margin-bottom: 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
@@ -5004,14 +5006,37 @@ a {
 @media (max-width: 760px) {
   .navbar { gap: 8px; padding: 0 8px; }
   .mic-button, .youtube-logo-text { display: none; }
-  .notification-button { display: inline-flex; }
+  .notification-button, .create-button { display: inline-flex; }
   .navbar-right { display: flex; gap: 2px; }
 }
 @media (max-width: 460px) {
   .navbar-right { display: flex; }
   .navbar-left .menu-button { padding: 6px; }
-  .create-button { display: none; }
+  .create-button { padding: 0 8px; }
   .search-button { width: 44px; min-width: 44px; }
+}
+/* The navbar has its own clear button. */
+.search-form input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+.clear-search-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  min-width: 34px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+/* Leave room to read the search text next to Create on the narrowest phones. */
+@media (max-width: 420px) {
+  .navbar { gap: 4px; padding: 0 4px; }
+  .navbar-left .menu-button { width: 32px; min-width: 32px; padding: 4px; }
+  .search-form input { padding-left: 8px; padding-right: 4px; }
+  .clear-search-button { width: 28px; min-width: 28px; padding: 0; }
+  .search-button { width: 36px; min-width: 36px; }
+  .create-button { padding: 0 5px; }
+  .notification-button { width: 34px; min-width: 34px; padding: 0; }
 }
 
 .sidebar-section-title { background: transparent; color: inherit; border: none; cursor: pointer; }

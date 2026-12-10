@@ -191,12 +191,9 @@ export default function NotificationPanel({
         return [newNotification, ...previous];
       });
 
+      // The Navbar already counted it for its badge.
       if (!newNotification.is_read) {
-        setUnreadCount((previous) => {
-          const next = previous + 1;
-          onUnreadCountChange?.(next);
-          return next;
-        });
+        setUnreadCount((previous) => previous + 1);
       }
     }
 
@@ -208,7 +205,7 @@ export default function NotificationPanel({
         handleNewNotification
       );
     };
-  }, [onUnreadCountChange]);
+  }, []);
 
 
   const filteredNotifications = notifications.filter((notification) => {

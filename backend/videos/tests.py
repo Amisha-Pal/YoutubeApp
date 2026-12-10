@@ -157,7 +157,7 @@ class VideoDetailTests(BaseTestCase):
 
 
 class UploadTests(BaseTestCase):
-    @mock.patch("videos.tasks.process_uploaded_video.delay")
+    @mock.patch("videos.tasks.compress_uploaded_video.delay")
     def test_upload_creates_processing_video(self, delay):
         self.client.force_authenticate(self.viewer)
         with self.captureOnCommitCallbacks(execute=True):

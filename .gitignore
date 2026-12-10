@@ -9,6 +9,7 @@ __pycache__/
 db.sqlite3
 media/
 staticfiles/
+upload_staging/
 
 # React / Node
 node_modules/

@@ -74,6 +74,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    "config.health.HealthCheckMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "corsheaders.middleware.CorsMiddleware",
@@ -256,12 +257,37 @@ CELERY_RESULT_SERIALIZER = "json"
 CELERY_TIMEZONE = TIME_ZONE
 # Run tasks inline (no worker needed) - useful for local development and tests.
 CELERY_TASK_ALWAYS_EAGER = os.getenv("CELERY_TASK_ALWAYS_EAGER", "False").lower() == "true"
+# A task is acknowledged only after it finishes, so a crashed worker's video is redelivered.
+CELERY_TASK_ACKS_LATE = True
+CELERY_TASK_REJECT_ON_WORKER_LOST = True
+# One task per worker process at a time; each FFmpeg run already uses several cores.
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+CELERY_WORKER_CONCURRENCY = int(os.getenv("CELERY_WORKER_CONCURRENCY", "2"))
+# Must exceed the longest task, or Redis redelivers a running task to another worker.
+CELERY_BROKER_TRANSPORT_OPTIONS = {
+    "visibility_timeout": int(os.getenv("CELERY_VISIBILITY_TIMEOUT", "21600")),
+}
+
+# Video compression (runs in the Celery worker before upload to permanent storage)
+COMPRESSION_CRF = int(os.getenv("COMPRESSION_CRF", "23"))
+COMPRESSION_PRESET = os.getenv("COMPRESSION_PRESET", "medium")
+COMPRESSION_MAX_DIMENSION = int(os.getenv("COMPRESSION_MAX_DIMENSION", "1920"))
+COMPRESSION_AUDIO_BITRATE = os.getenv("COMPRESSION_AUDIO_BITRATE", "128k")
+COMPRESSION_TIMEOUT = int(os.getenv("COMPRESSION_TIMEOUT", "3600"))
+COMPRESSION_RETRY_CRF_STEP = int(os.getenv("COMPRESSION_RETRY_CRF_STEP", "6"))
+COMPRESSION_MIN_FREE_BYTES = int(os.getenv("COMPRESSION_MIN_FREE_MB", "200")) * 1024 * 1024
+# 0 lets FFmpeg pick; lower it to leave CPU for the web server on a shared machine.
+FFMPEG_THREADS = int(os.getenv("FFMPEG_THREADS", "0"))
 
 # Media Files Configuration
 MEDIA_URL = "/media/"
 MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", BASE_DIR / "media"))
 # Serve uploaded media from Django (with Range support). In production prefer a CDN/nginx.
 SERVE_MEDIA = os.getenv("SERVE_MEDIA", "False").lower() == "true"
+
+# Originals wait here (never in MEDIA_ROOT or the bucket) until the worker has compressed them.
+# The Celery worker must be able to read this directory.
+UPLOAD_STAGING_ROOT = Path(os.getenv("UPLOAD_STAGING_ROOT", BASE_DIR / "upload_staging"))
 
 # Tigris / S3-compatible object storage for uploads. Enabled when a bucket is configured.
 # TIGRIS_ENABLED (the original local switch) is still honoured as an alias for USE_S3_STORAGE.
@@ -287,6 +313,7 @@ if TESTING:
     for _key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
         os.environ[_key] = "testing"
     MEDIA_ROOT = Path(tempfile.mkdtemp(prefix="youtubeapp-test-media-"))
+    UPLOAD_STAGING_ROOT = Path(tempfile.mkdtemp(prefix="youtubeapp-test-staging-"))
 AWS_S3_ENDPOINT_URL = os.getenv("AWS_S3_ENDPOINT_URL", "https://t3.storage.dev").strip()
 AWS_S3_REGION_NAME = os.getenv("AWS_S3_REGION_NAME", "auto").strip()
 AWS_S3_CUSTOM_DOMAIN = os.getenv("AWS_S3_CUSTOM_DOMAIN", "").strip()
@@ -331,6 +358,9 @@ if USE_S3_STORAGE:
 
 # Uploads: let large video files stream to disk instead of memory.
 FILE_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
+# Large uploads stream to a temp file beside the staging area, so staging is a rename, not a copy.
+FILE_UPLOAD_TEMP_DIR = str(UPLOAD_STAGING_ROOT / "incoming")
+os.makedirs(FILE_UPLOAD_TEMP_DIR, exist_ok=True)
 DATA_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
 
 # Production security

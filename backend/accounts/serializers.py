@@ -1,5 +1,7 @@
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
 User = get_user_model()
@@ -25,6 +27,14 @@ class RegisterSerializer(serializers.ModelSerializer):
             )
 
         return value
+
+    def validate(self, attrs):
+        # Same rules as password reset (AUTH_PASSWORD_VALIDATORS).
+        try:
+            validate_password(attrs["password"], User(**{k: v for k, v in attrs.items() if k != "password"}))
+        except DjangoValidationError as error:
+            raise serializers.ValidationError({"password": list(error.messages)})
+        return attrs
 
     def create(self, validated_data):
         password = validated_data.pop("password")

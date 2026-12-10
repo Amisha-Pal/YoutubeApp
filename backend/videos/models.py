@@ -87,12 +87,21 @@ class Video(models.Model):
     width = models.PositiveIntegerField(default=0)
     height = models.PositiveIntegerField(default=0)
     views_count = models.PositiveBigIntegerField(default=0)
+    # Why processing failed, shown to the uploader.
+    processing_error = models.CharField(max_length=300, blank=True, default="")
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            # Public feeds: status + visibility, newest first.
+            models.Index(
+                fields=["status", "visibility", "-created_at"],
+                name="video_feed_idx",
+            ),
+        ]
 
     def __str__(self):
         return self.title
@@ -283,6 +292,12 @@ class Notification(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(
+                fields=["recipient", "-created_at"],
+                name="notification_inbox_idx",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.recipient} - {self.message}"
