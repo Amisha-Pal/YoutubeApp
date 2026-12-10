@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Clapperboard, Pencil, Trash2 } from "lucide-react";
 import PageLayout from "../components/PageLayout";
@@ -121,6 +121,9 @@ export default function YourVideos() {
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [pollTick, setPollTick] = useState(0);
+  // When each video was last saved here, so a status poll sent before the
+  // save cannot bring back the old title.
+  const savedAt = useRef(new Map());
 
   useEffect(() => {
     if (!isLoggedIn()) return undefined;
@@ -150,6 +153,7 @@ export default function YourVideos() {
     if (!processingIds) return undefined;
     const ids = processingIds.split(",").map(Number);
     const timer = setTimeout(async () => {
+      const startedAt = Date.now();
       try {
         const response = await axiosClient.get("videos/mine/", {
           params: { status: "processing", page_size: PAGE_SIZE },
@@ -169,7 +173,26 @@ export default function YourVideos() {
         );
         const updates = new Map(stillProcessing);
         finished.filter(Boolean).forEach((video) => updates.set(video.id, video));
-        setVideos((previous) => previous.map((video) => updates.get(video.id) || video));
+        setVideos((previous) =>
+          previous.map((video) => {
+            const update = updates.get(video.id);
+            if (!update) return video;
+            if ((savedAt.current.get(video.id) || 0) >= startedAt) {
+              // Keep the saved edits; take only the processing progress.
+              return {
+                ...video,
+                status: update.status,
+                processingStage: update.processingStage,
+                processingError: update.processingError,
+                duration: update.duration,
+                isShort: update.isShort,
+                videoUrl: update.videoUrl,
+                thumbnail: update.thumbnail,
+              };
+            }
+            return update;
+          })
+        );
       } catch {
         // Try again on the next tick.
       } finally {
@@ -248,6 +271,7 @@ export default function YourVideos() {
                           video={video}
                           onCancel={() => setEditingId(null)}
                           onSaved={(updated) => {
+                            savedAt.current.set(updated.id, Date.now());
                             setVideos((previous) =>
                               previous.map((item) => (item.id === updated.id ? updated : item))
                             );
