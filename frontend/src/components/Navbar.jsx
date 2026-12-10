@@ -62,6 +62,7 @@ export default function Navbar({
   });
 
   const searchAreaRef = useRef(null);
+  const searchInputRef = useRef(null);
 
   const audioContextRef = useRef(null);
 
@@ -375,6 +376,7 @@ export default function Navbar({
 
   function clearSearch() {
     onSearchChange("");
+    searchInputRef.current?.focus();
   }
 
   function handleVoiceSearch() {
@@ -436,6 +438,7 @@ export default function Navbar({
       <div className="navbar-search-area" ref={searchAreaRef}>
         <form className="search-form" onSubmit={handleSearch}>
           <input
+            ref={searchInputRef}
             type="search"
             placeholder="Search"
             value={searchQuery}
