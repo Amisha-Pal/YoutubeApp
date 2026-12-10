@@ -4,6 +4,8 @@ import { X, UploadCloud, FileVideo } from "lucide-react";
 import axiosClient from "../api/axiosClient";
 import API_ENDPOINTS from "../api/endpoints";
 
+export const VIDEO_UPLOADED_EVENT = "app:video-uploaded";
+
 export default function UploadModal({ isOpen, onClose }) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -136,6 +138,12 @@ export default function UploadModal({ isOpen, onClose }) {
           },
         }
       );
+
+      if (response.data?.id) {
+        window.dispatchEvent(
+          new CustomEvent(VIDEO_UPLOADED_EVENT, { detail: response.data })
+        );
+      }
 
       if (response.data?.status === "failed") {
         setMessage(

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Clapperboard, Pencil, Trash2 } from "lucide-react";
 import PageLayout from "../components/PageLayout";
+import { VIDEO_UPLOADED_EVENT } from "../components/UploadModal";
 import axiosClient from "../api/axiosClient";
 import { categories } from "../features/videos/videoData";
 import { formatVideo } from "../utils/format";
@@ -141,6 +142,20 @@ export default function YourVideos() {
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  // Show uploads made from the Create button while this page is open.
+  useEffect(() => {
+    const handleUploaded = (event) => {
+      const uploaded = formatVideo(event.detail);
+      setVideos((current) =>
+        current.some((video) => video.id === uploaded.id)
+          ? current
+          : [uploaded, ...current]
+      );
+    };
+    window.addEventListener(VIDEO_UPLOADED_EVENT, handleUploaded);
+    return () => window.removeEventListener(VIDEO_UPLOADED_EVENT, handleUploaded);
   }, []);
 
   const processingIds = videos
