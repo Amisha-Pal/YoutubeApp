@@ -5015,6 +5015,29 @@ a {
   .create-button { padding: 0 8px; }
   .search-button { width: 44px; min-width: 44px; }
 }
+/* The navbar has its own clear button. */
+.search-form input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+.clear-search-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  min-width: 34px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+/* Leave room to read the search text next to Create on the narrowest phones. */
+@media (max-width: 420px) {
+  .navbar { gap: 4px; padding: 0 4px; }
+  .navbar-left .menu-button { width: 32px; min-width: 32px; padding: 4px; }
+  .search-form input { padding-left: 8px; padding-right: 4px; }
+  .clear-search-button { width: 28px; min-width: 28px; padding: 0; }
+  .search-button { width: 36px; min-width: 36px; }
+  .create-button { padding: 0 5px; }
+  .notification-button { width: 34px; min-width: 34px; padding: 0; }
+}
 
 .sidebar-section-title { background: transparent; color: inherit; border: none; cursor: pointer; }
 @media (max-width: 760px) {
