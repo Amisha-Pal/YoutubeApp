@@ -668,3 +668,29 @@ class MockedTigrisPipelineTests(APITestCase):
         self.assertFalse(video.video_file)
         self.assertEqual(self.objects(), {})
         self.assertFalse(os.path.exists(staging_directory(video_id)))
+
+
+@needs_ffmpeg
+class ThumbnailSeekTests(TestCase):
+    def setUp(self):
+        self.media = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.media, ignore_errors=True)
+        override = override_settings(MEDIA_ROOT=self.media)
+        override.enable()
+        self.addCleanup(override.disable)
+        self.user = get_user_model().objects.create_user("thumbs", "t@example.com", "Str0ngPass!word")
+
+    def test_soundtrack_longer_than_picture_still_gets_a_thumbnail(self):
+        path = os.path.join(self.media, "short_picture.mp4")
+        subprocess.run(
+            [FFMPEG, "-y", "-v", "error",
+             "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=2",
+             "-f", "lavfi", "-i", "sine=frequency=440:duration=12",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", path],
+            check=True, capture_output=True,
+        )
+        self.assertEqual(tasks.probe_duration(path), 12)
+        video = Video.objects.create(owner=self.user, title="Tail", status=Video.Status.PROCESSING, duration=12)
+        self.assertEqual(tasks.generate_video_thumbnail(video, path), "Thumbnail generated successfully.")
+        video.refresh_from_db()
+        self.assertTrue(video.thumbnail.name)

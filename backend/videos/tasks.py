@@ -83,24 +83,29 @@ def generate_video_thumbnail(video, video_path):
             f"video_{video.id}.jpg",
         )
 
-        subprocess.run(
-            [
-                FFMPEG_PATH,
-                "-y",
-                "-ss", str(timestamp),
-                "-i", video_path,
-                "-frames:v", "1",
-                "-vf",
-                "scale=1280:720:force_original_aspect_ratio=decrease,"
-                "pad=1280:720:(ow-iw)/2:(oh-ih)/2",
-                "-q:v", "2",
-                thumbnail_path,
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=120,
-        )
+        # The duration follows the longer track, so the picture can end
+        # before the seek point; fall back to the first frame then.
+        for seek in dict.fromkeys([timestamp, 0]):
+            subprocess.run(
+                [
+                    FFMPEG_PATH,
+                    "-y",
+                    "-ss", str(seek),
+                    "-i", video_path,
+                    "-frames:v", "1",
+                    "-vf",
+                    "scale=1280:720:force_original_aspect_ratio=decrease,"
+                    "pad=1280:720:(ow-iw)/2:(oh-ih)/2",
+                    "-q:v", "2",
+                    thumbnail_path,
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=120,
+            )
+            if os.path.exists(thumbnail_path):
+                break
 
         if not os.path.exists(thumbnail_path):
             raise FileNotFoundError(
