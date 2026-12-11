@@ -295,6 +295,7 @@ export default function Watch() {
           avatar: `https://api.dicebear.com/9.x/initials/svg?seed=${encodeURIComponent(
             data.owner_username
           )}`,
+          isShort: data.is_short,
         };
 
         if (isMounted) {
@@ -306,6 +307,7 @@ export default function Watch() {
           const relatedResponse = await axiosClient.get("videos/", {
             params: {
               category: data.category,
+              type: data.is_short ? "shorts" : "videos",
               page: 1,
             },
           });
@@ -506,11 +508,11 @@ export default function Watch() {
         previous.map((item) =>
           item.id === parentId
             ? {
-                ...item,
-                replies: (item.replies || []).filter(
-                  (reply) => reply.id !== replyId
-                ),
-              }
+              ...item,
+              replies: (item.replies || []).filter(
+                (reply) => reply.id !== replyId
+              ),
+            }
             : item
         )
       );
@@ -1193,22 +1195,22 @@ export default function Watch() {
               </div>
 
               {!isVideoOwner && (
-                  <button
-                    className={`subscribe-button ${subscribed ? "subscribed" : ""}`}
-                    type="button"
-                    onClick={handleSubscribe}
-                    disabled={subscriptionLoading}
-                  >
-                    {subscribed ? (
-                      <>
-                        <Check size={16} />
-                        Subscribed
-                      </>
-                    ) : (
-                      "Subscribe"
-                    )}
-                  </button>
-                )}
+                <button
+                  className={`subscribe-button ${subscribed ? "subscribed" : ""}`}
+                  type="button"
+                  onClick={handleSubscribe}
+                  disabled={subscriptionLoading}
+                >
+                  {subscribed ? (
+                    <>
+                      <Check size={16} />
+                      Subscribed
+                    </>
+                  ) : (
+                    "Subscribe"
+                  )}
+                </button>
+              )}
             </div>
 
             <WatchActions
@@ -1448,15 +1450,15 @@ export default function Watch() {
 
                               {(String(reply.user) === String(currentUserId) ||
                                 isVideoOwner) && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteReply(item.id, reply.id)}
-                                  aria-label="Delete reply"
-                                  title="Delete reply"
-                                >
-                                  Delete
-                                </button>
-                              )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteReply(item.id, reply.id)}
+                                    aria-label="Delete reply"
+                                    title="Delete reply"
+                                  >
+                                    Delete
+                                  </button>
+                                )}
 
                               {/* Reply Like button */}
                               <button
@@ -1497,15 +1499,15 @@ export default function Watch() {
                     {/* Delete comment: author or video owner */}
                     {(String(item.user) === String(currentUserId) ||
                       isVideoOwner) && (
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteComment(item.id)}
-                        aria-label="Delete comment"
-                        title="Delete comment"
-                      >
-                        Delete
-                      </button>
-                    )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteComment(item.id)}
+                          aria-label="Delete comment"
+                          title="Delete comment"
+                        >
+                          Delete
+                        </button>
+                      )}
                   </div>
                 ))
               )}

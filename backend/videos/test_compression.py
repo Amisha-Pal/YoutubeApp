@@ -40,9 +40,15 @@ def make_clip(path, size="640x360", seconds=2, audio=True, rotate=None, extra=()
     if rotate is not None:
         # Phone-style rotation flag on otherwise landscape pixels.
         subprocess.run(
-            [FFMPEG, "-y", "-v", "error", "-i", target, "-c", "copy",
-             "-metadata:s:v:0", f"rotate={rotate}", path],
-            check=True, capture_output=True,
+            [
+                FFMPEG, "-y", "-v", "error",
+                "-display_rotation:v:0", str(rotate),
+                "-i", target,
+                "-c", "copy",
+                path,
+            ],
+            check=True,
+            capture_output=True,
         )
         os.remove(target)
     return path
