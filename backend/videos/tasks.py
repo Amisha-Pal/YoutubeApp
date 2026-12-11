@@ -1,4 +1,4 @@
-﻿import json
+import json
 import logging
 import math
 import os
@@ -83,33 +83,58 @@ def generate_video_thumbnail(video, video_path):
             f"video_{video.id}.jpg",
         )
 
-        # The duration follows the longer track, so the picture can end
-        # before the seek point; fall back to the first frame then.
+        generated = False
+
+        # Try the selected timestamp first, then fall back to the first frame.
         for seek in dict.fromkeys([timestamp, 0]):
-            subprocess.run(
-                [
-                    FFMPEG_PATH,
-                    "-y",
-                    "-ss", str(seek),
-                    "-i", video_path,
-                    "-frames:v", "1",
-                    "-vf",
-                    "scale=1280:720:force_original_aspect_ratio=decrease,"
-                    "pad=1280:720:(ow-iw)/2:(oh-ih)/2",
-                    "-q:v", "2",
-                    thumbnail_path,
-                ],
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=120,
-            )
             if os.path.exists(thumbnail_path):
+                os.remove(thumbnail_path)
+
+            try:
+                result = subprocess.run(
+                    [
+                        FFMPEG_PATH,
+                        "-y",
+                        "-ss", str(seek),
+                        "-i", video_path,
+                        "-frames:v", "1",
+                        "-vf",
+                        "scale=1280:720:force_original_aspect_ratio=decrease,"
+                        "pad=1280:720:(ow-iw)/2:(oh-ih)/2",
+                        "-q:v", "2",
+                        thumbnail_path,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=120,
+                )
+            except subprocess.TimeoutExpired:
+                logger.warning(
+                    "Thumbnail generation timed out at seek=%s for video=%s",
+                    seek,
+                    video.id,
+                )
+                continue
+
+            if (
+                result.returncode == 0
+                and os.path.isfile(thumbnail_path)
+                and os.path.getsize(thumbnail_path) > 0
+            ):
+                generated = True
                 break
 
-        if not os.path.exists(thumbnail_path):
+            logger.warning(
+                "Thumbnail attempt failed at seek=%s for video=%s: %s",
+                seek,
+                video.id,
+                (result.stderr or "")[-1000:],
+            )
+
+        if not generated:
             raise FileNotFoundError(
-                "Generated thumbnail was not created."
+                "FFmpeg could not generate a thumbnail from this video."
             )
 
         with open(thumbnail_path, "rb") as thumbnail_file:
@@ -122,7 +147,6 @@ def generate_video_thumbnail(video, video_path):
     video.save(update_fields=["thumbnail"])
 
     return "Thumbnail generated successfully."
-
 
 # --------------------------------------------------
 # VIDEO QUALITY GENERATION
