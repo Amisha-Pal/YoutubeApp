@@ -17,7 +17,7 @@ SECRET_KEY = os.getenv(
     "django-insecure-temporary-development-key"
 )
 
-DEBUG = os.getenv("DJANGO_DEBUG", "True").lower() == "true"
+DEBUG = os.getenv("DJANGO_DEBUG", "False").lower() == "true"
 
 if not DEBUG and (
     SECRET_KEY.startswith("django-insecure")
@@ -191,13 +191,17 @@ SIMPLE_JWT = {
 # CORS: Vite frontend
 CORS_ALLOWED_ORIGINS = env_list(
     "CORS_ALLOWED_ORIGINS",
-    "http://localhost:5173,http://127.0.0.1:5173",
+    "http://localhost:4173,"
+    "http://127.0.0.1:4173,"
+    "http://localhost:5173,"
+    "http://127.0.0.1:5173,"
+    "https://youtube-app-orpin.vercel.app",
 )
-CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS", ",".join(CORS_ALLOWED_ORIGINS))
-if RENDER_EXTERNAL_HOSTNAME:
-    render_origin = f"https://{RENDER_EXTERNAL_HOSTNAME}"
-    if render_origin not in CSRF_TRUSTED_ORIGINS:
-        CSRF_TRUSTED_ORIGINS.append(render_origin)
+
+CSRF_TRUSTED_ORIGINS = env_list(
+    "CSRF_TRUSTED_ORIGINS",
+    ",".join(CORS_ALLOWED_ORIGINS),
+)
 
 # Password validation
 AUTH_PASSWORD_VALIDATORS = [
@@ -389,7 +393,10 @@ LOGGING = {
 }
 
 
-FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
+FRONTEND_URL = os.getenv(
+    "FRONTEND_URL",
+    "https://youtube-app-orpin.vercel.app"
+).rstrip("/")
 EMAIL_BACKEND = os.getenv(
     "EMAIL_BACKEND",
     "django.core.mail.backends.console.EmailBackend",

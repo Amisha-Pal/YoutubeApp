@@ -162,7 +162,7 @@ export default function VideoPlayer({
     if (!videoElement) return;
 
     if (videoElement.paused || videoElement.ended) {
-      videoElement.play().catch(() => {});
+      videoElement.play().catch(() => { });
     } else {
       videoElement.pause();
     }
@@ -250,7 +250,7 @@ export default function VideoPlayer({
     if (!container) return;
 
     if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
+      document.exitFullscreen().catch(() => { });
     } else if (container.requestFullscreen) {
       container.requestFullscreen().catch(() => {
         showNotice("Fullscreen isn't available in this browser");
@@ -509,6 +509,7 @@ export default function VideoPlayer({
 
   const handleLoadedMetadata = (event) => {
     const videoElement = event.currentTarget;
+
     setDuration(videoElement.duration || 0);
     videoElement.playbackRate = playbackSpeed;
     syncCaptionTracks();
@@ -516,14 +517,34 @@ export default function VideoPlayer({
     const pending = pendingPlaybackRef.current;
     if (!pending) return;
 
-    pendingPlaybackRef.current = null;
-    videoElement.currentTime = Math.min(
+    const targetTime = Math.min(
       pending.currentTime,
       Math.max(0, (videoElement.duration || 0) - 1)
     );
-    if (pending.wasPlaying) {
-      videoElement.play().catch(() => {});
+
+    // Agar already correct position par hai, directly playback restore karo.
+    if (Math.abs(videoElement.currentTime - targetTime) < 0.25) {
+      pendingPlaybackRef.current = null;
+
+      if (pending.wasPlaying) {
+        videoElement.play().catch(() => { });
+      }
+      return;
     }
+
+    // Pehle seek complete hone do, phir playback resume karo.
+    const handleSeeked = () => {
+      if (pendingPlaybackRef.current !== pending) return;
+
+      pendingPlaybackRef.current = null;
+
+      if (pending.wasPlaying) {
+        videoElement.play().catch(() => { });
+      }
+    };
+
+    videoElement.addEventListener("seeked", handleSeeked, { once: true });
+    videoElement.currentTime = targetTime;
   };
 
   const handleProgress = (event) => {
@@ -557,9 +578,8 @@ export default function VideoPlayer({
   return (
     <div
       ref={containerRef}
-      className={`yt-player ${showControls ? "controls-visible" : "controls-hidden"} ${
-        isFullscreen ? "is-fullscreen" : ""
-      }`}
+      className={`yt-player ${showControls ? "controls-visible" : "controls-hidden"} ${isFullscreen ? "is-fullscreen" : ""
+        }`}
       onMouseMove={revealControls}
       onPointerLeave={(event) => {
         // Touch taps emit pointerleave too; only a real mouse leaving hides controls.
@@ -577,7 +597,7 @@ export default function VideoPlayer({
         poster={poster}
         autoPlay={nativeAutoPlay}
         playsInline
-        preload="metadata"
+        preload="auto"
         aria-label={title ? `Video: ${title}` : "Video player"}
         onPointerDown={(event) => {
           revealOnlyTapRef.current =
@@ -882,9 +902,8 @@ export default function VideoPlayer({
 
             <button
               type="button"
-              className={`player-control-btn player-cc ${captionsOn ? "on" : ""} ${
-                captionTracks.length === 0 ? "unavailable" : ""
-              }`}
+              className={`player-control-btn player-cc ${captionsOn ? "on" : ""} ${captionTracks.length === 0 ? "unavailable" : ""
+                }`}
               onClick={toggleCaptions}
               aria-pressed={captionsOn}
               aria-label={

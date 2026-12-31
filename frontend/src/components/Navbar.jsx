@@ -223,31 +223,68 @@ export default function Navbar({
   const navigate = useNavigate();
 
   useEffect(() => {
+    if (!isLoggedIn()) return undefined;
+
     let isMounted = true;
+    let isFetching = false;
 
     async function fetchUnreadCount() {
+      if (!isMounted || document.hidden || isFetching) return;
+
+      isFetching = true;
+
       try {
-        const response = await axiosClient.get("videos/notifications/", {
-          params: { page_size: 1 },
-        });
+        const response = await axiosClient.get(
+          "videos/notifications/",
+          {
+            params: { page_size: 1 },
+          }
+        );
 
         if (isMounted) {
-          setUnreadNotificationCount(response.data.unread_count || 0);
+          setUnreadNotificationCount(
+            response.data.unread_count || 0
+          );
         }
       } catch (error) {
-        console.error("Unread notification count error:", error);
+        if (isMounted) {
+          console.error(
+            "Unread notification count error:",
+            error
+          );
+        }
+      } finally {
+        isFetching = false;
       }
     }
 
-    if (!isLoggedIn()) return undefined;
-
     fetchUnreadCount();
 
-    const intervalId = window.setInterval(fetchUnreadCount, 30000);
+    const intervalId = window.setInterval(
+      fetchUnreadCount,
+      60000
+    );
+
+    function handleVisibilityChange() {
+      if (!document.hidden) {
+        fetchUnreadCount();
+      }
+    }
+
+    document.addEventListener(
+      "visibilitychange",
+      handleVisibilityChange
+    );
 
     return () => {
       isMounted = false;
+
       window.clearInterval(intervalId);
+
+      document.removeEventListener(
+        "visibilitychange",
+        handleVisibilityChange
+      );
     };
   }, []);
 

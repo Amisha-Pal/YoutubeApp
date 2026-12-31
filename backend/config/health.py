@@ -1,7 +1,6 @@
 from django.db import connection
 from django.http import JsonResponse
 
-
 class HealthCheckMiddleware:
     """
     Answer /healthz/ before host validation and the HTTPS redirect, so Render's
